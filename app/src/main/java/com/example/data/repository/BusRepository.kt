@@ -44,6 +44,13 @@ class BusRepository(
     // In-memory cache for stop details
     private val memoryCache = ConcurrentHashMap<Long, CachedStopDetail>()
 
+    // Bundled line-direction table, parsed once. Both lookups (number -> gids and
+    // gid -> number) walk the same table, so a single parse is worth it.
+    @Volatile
+    private var lineDirections: JSONObject? = null
+    private val lineNumberCache = ConcurrentHashMap<Long, String?>()
+    private val lineDirectionsCache = ConcurrentHashMap<String, List<Long>>()
+
     // Serializer to guarantee no concurrent burst requests
     private val networkMutex = Mutex()
 
@@ -71,6 +78,56 @@ class BusRepository(
     }
 
     fun getAllStops(): List<Stop> = stopsList
+
+    /**
+     * Both direction gids of a bus line, or null when the number is unknown.
+     *
+     * The two directions are separate features in the bus_line tile layer with
+     * different gids, so both are needed to draw a line the way it actually runs —
+     * forward and return. A route number with only one direction in the source
+     * answers a single-element list rather than nothing at all, so it still draws.
+     */
+    suspend fun getLineGids(lineNumber: String): List<Long> = withContext(Dispatchers.IO) {
+        lineDirectionsCache.getOrPut(lineNumber) {
+            runCatching {
+                val pair = loadLineDirections().optJSONObject(lineNumber)
+                    ?: return@runCatching emptyList()
+                listOfNotNull(
+                    pair.optLong("r").takeIf { it > 0L },
+                    pair.optLong("b").takeIf { it > 0L }
+                )
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    /**
+     * The bundled table, parsed on first use. A missing or malformed asset answers an
+     * empty object, so the caller draws nothing rather than throwing on the map screen.
+     */
+    private fun loadLineDirections(): JSONObject {
+        lineDirections?.let { return it }
+        return runCatching {
+            val raw = context.assets.open("bus_lines.json")
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            JSONObject(raw).also { lineDirections = it }
+        }.getOrElse { JSONObject() }
+    }
+
+    /**
+     * The line number for a gid, for labelling the route once it is on the map.
+     * Pulled from the same bundled table, so it costs no request.
+     */
+    suspend fun getLineNumberForGid(gid: Long): String? = withContext(Dispatchers.IO) {
+        lineNumberCache.getOrPut(gid) {
+            runCatching {
+                val table = loadLineDirections()
+                table.keys().asSequence().firstOrNull { number ->
+                    val pair = table.optJSONObject(number) ?: return@firstOrNull false
+                    pair.optLong("r") == gid || pair.optLong("b") == gid
+                }
+            }.getOrNull()
+        }
+    }
 
     fun getStopById(id: Long): Stop? = stopsList.firstOrNull { it.id == id }
 

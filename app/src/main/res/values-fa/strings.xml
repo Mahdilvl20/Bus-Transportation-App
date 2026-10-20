@@ -48,4 +48,7 @@
     <string name="update_hint">اگه خواستی، برو آپدیت کن</string>
     <string name="update_download">دانلود</string>
     <string name="remove_favorite">حذف از علاقه‌مندی‌ها</string>
+    <string name="show_route">نمایش مسیر</string>
+    <string name="close_route">بستن مسیر</string>
+    <string name="route_of_line">مسیر خط %1$s</string>
 </resources>

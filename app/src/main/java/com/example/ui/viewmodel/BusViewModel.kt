@@ -58,6 +58,22 @@ enum class AppScreen { FAVORITES, MAP }
 /** A row of the home grid: the bundled stop plus the label the user chose for it. */
 data class FavoriteTile(val stop: Stop, val label: String)
 
+/**
+ * A line to draw on the map, opened by tapping a row's route button.
+ *
+ * The two directions are separate features in the bus_line tile layer, so both gids
+ * are kept: رفت is drawn solid and برگشت dashed, which is the only way to tell them
+ * apart where they run parallel. `lineId` is carried for the colour, so the drawn
+ * path matches the indicator bar on the row it came from.
+ */
+data class RouteOverlay(
+    val forwardGid: Long,
+    val returnGid: Long?,
+    val lineNumber: String?,
+    val lineId: Int,
+    val token: Int
+)
+
 data class BusUiState(
     val isOffline: Boolean = false,
     val isCheckingInternet: Boolean = false,
@@ -94,7 +110,9 @@ data class BusUiState(
     val popupStop: Stop? = null,
     val popupStopDetail: CachedStopDetail? = null,
     // A newer release exists on GitHub; null when there is nothing to offer.
-    val updateAvailable: AppUpdate? = null
+    val updateAvailable: AppUpdate? = null,
+    // Line drawn on the map, or null when nothing is being drawn.
+    val route: RouteOverlay? = null
 )
 
 class BusViewModel(application: Application) : AndroidViewModel(application) {
@@ -257,7 +275,9 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = _uiState.value.copy(
             appScreen = screen,
             popupStop = null,
-            popupStopDetail = null
+            popupStopDetail = null,
+            // A drawn line belongs to the map session the user just left.
+            route = if (screen == AppScreen.FAVORITES) null else _uiState.value.route
         )
         // The map panel's list was cleared while the home screen owned the poller,
         // so refresh it on arrival instead of leaving it blank for up to 20 seconds.
@@ -310,6 +330,43 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.popupStop == null) return
         _uiState.value = _uiState.value.copy(popupStop = null, popupStopDetail = null)
         syncArrivalsPolling()
+    }
+
+    // -------------------------------------------------------------- route overlay
+
+    /**
+     * Draws the path of [lineId] on the map. Both directions come from the bundled
+     * line table, so this costs no request; an unknown line still draws its own gid
+     * rather than doing nothing. Opened from the home popup it also switches to the
+     * map, because the route has nowhere to be shown inside the popup.
+     */
+    fun showRoute(lineId: Int) {
+        if (_uiState.value.appScreen != AppScreen.MAP) setAppScreen(AppScreen.MAP)
+        // An expanded sheet covers the map, so a path drawn behind it would be unseen.
+        // Collapsing leaves the top of the screen to the route; the list comes back
+        // with the next stop the user opens.
+        if (_uiState.value.sheetPosition == SheetPosition.EXPANDED) {
+            setSheetPosition(SheetPosition.COLLAPSED)
+        }
+        viewModelScope.launch {
+            val number = repository.getLineNumberForGid(lineId.toLong())
+            val gids = if (number != null) repository.getLineGids(number) else emptyList()
+            _uiState.value = _uiState.value.copy(
+                route = RouteOverlay(
+                    forwardGid = gids.firstOrNull() ?: lineId.toLong(),
+                    returnGid = gids.getOrNull(1),
+                    lineNumber = number,
+                    lineId = lineId,
+                    // Bumped so tapping the same line again re-fits the camera.
+                    token = (_uiState.value.route?.token ?: 0) + 1
+                )
+            )
+        }
+    }
+
+    fun closeRoute() {
+        if (_uiState.value.route == null) return
+        _uiState.value = _uiState.value.copy(route = null)
     }
 
     private fun onNetworkSuccess() {

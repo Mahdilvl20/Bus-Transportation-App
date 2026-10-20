@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +50,7 @@ fun ArrivalsList(
     isLoading: Boolean,
     hasError: Boolean,
     secondsSinceUpdate: Int,
+    onShowRoute: ((Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
 
@@ -153,7 +156,11 @@ fun ArrivalsList(
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 arrivals.forEachIndexed { index, arrival ->
-                    ArrivalRow(arrival = arrival, index = index)
+                    ArrivalRow(
+                        arrival = arrival,
+                        index = index,
+                        onShowRoute = onShowRoute
+                    )
                 }
             }
         }
@@ -163,7 +170,8 @@ fun ArrivalsList(
 @Composable
 fun ArrivalRow(
     arrival: ArrivalItem,
-    index: Int
+    index: Int,
+    onShowRoute: ((Int) -> Unit)? = null
 ) {
     val etaResult = PersianUtils.parseEta(arrival.eta)
     val lineColor = PersianUtils.getLineColor(arrival.lineId)
@@ -258,6 +266,24 @@ fun ArrivalRow(
             }
 
             Spacer(modifier = Modifier.width(10.dp))
+
+            // Drawing this line's path is a map action, so it lives behind its own
+            // button rather than making the whole row a target. Tinted with the row's
+            // own colour so the button reads as belonging to this line.
+            val routeLineId = arrival.lineId
+            if (onShowRoute != null && routeLineId != null) {
+                IconButton(
+                    onClick = { onShowRoute(routeLineId) },
+                    modifier = Modifier.testTag("show_route_${index}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Route,
+                        contentDescription = stringResource(id = R.string.show_route),
+                        tint = lineColor,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
 
             // ETA Section: Active ETA or Out-of-service moon state
             when (etaResult) {

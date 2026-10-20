@@ -99,6 +99,7 @@ fun BusBottomSheet(
     selectedStopIsFavorite: Boolean,
     onSelectStop: (Stop) -> Unit,
     onToggleFavorite: (Stop) -> Unit,
+    onShowRoute: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -348,7 +349,8 @@ fun BusBottomSheet(
                                 arrivals = arrivals,
                                 isLoading = isArrivalsLoading,
                                 hasError = arrivalsError,
-                                secondsSinceUpdate = secondsSinceUpdate
+                                secondsSinceUpdate = secondsSinceUpdate,
+                                onShowRoute = onShowRoute
                             )
                         }
 

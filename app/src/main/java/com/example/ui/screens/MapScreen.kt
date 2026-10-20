@@ -24,10 +24,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -51,6 +53,7 @@ import com.example.R
 import com.example.ui.viewmodel.AppScreen
 import com.example.ui.viewmodel.BusViewModel
 import com.example.ui.viewmodel.SheetPosition
+import com.example.util.PersianUtils
 
 @Composable
 fun MapScreen(
@@ -94,6 +97,7 @@ fun MapScreen(
             focusTarget = uiState.focusTarget,
             focusToken = uiState.focusToken,
             sheetPosition = uiState.sheetPosition,
+            route = uiState.route,
             onStopClicked = { stopId ->
                 val stop = viewModel.getStopById(stopId)
                 if (stop != null) {
@@ -155,6 +159,51 @@ fun MapScreen(
                 },
                 onClearSearch = { viewModel.closeSearch() }
             )
+
+            // The chip for the line that is currently drawn on the map. It sits
+            // right under the search bar, where the eye already is.
+            uiState.route?.let { route ->
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .testTag("route_chip")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Route,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(
+                                id = R.string.route_of_line,
+                                route.lineNumber?.let { PersianUtils.toPersianDigits(it) }
+                                    ?: PersianUtils.toPersianDigits(route.lineId.toString())
+                            ),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1
+                        )
+                        IconButton(onClick = { viewModel.closeRoute() }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(id = R.string.close_route),
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
 
             // Non-blocking Location Rationale Card (shown after first network call if permission missing)
             AnimatedVisibility(
@@ -255,7 +304,11 @@ fun MapScreen(
             centerStopDistance = uiState.centerStopDistance,
             selectedStopIsFavorite = uiState.selectedStop?.let { viewModel.isFavorite(it) } ?: false,
             onSelectStop = { stop -> viewModel.selectStop(stop, fromUserAction = true) },
-            onToggleFavorite = { stop -> viewModel.toggleFavorite(stop) }
+            onToggleFavorite = { stop -> viewModel.toggleFavorite(stop) },
+            onShowRoute = { lineId -> viewModel.showRoute(lineId) }
         )
+
+        // While a line is drawn, its chip lives at the top of the screen, under
+        // the search bar — see the column above.
     }
 }

@@ -64,6 +64,14 @@ android {
   }
 
   buildTypes {
+    debug {
+      // The release is signed with the CI keystore, and Android refuses to replace
+      // an app signed with a different key — so a debug build could never be
+      // installed over the release on the same phone. A suffix gives the debug
+      // build its own id, so the two live side by side and each keeps its data.
+      // The release id is untouched, so the update path still replaces it.
+      applicationIdSuffix = ".debug"
+    }
     release {
       isCrunchPngs = false
       isMinifyEnabled = false

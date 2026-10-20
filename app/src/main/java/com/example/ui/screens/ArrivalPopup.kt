@@ -62,6 +62,7 @@ fun ArrivalPopup(
     secondsSinceUpdate: Int,
     onClose: () -> Unit,
     onShowOnMap: () -> Unit,
+    onShowRoute: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Dialog(
@@ -120,7 +121,8 @@ fun ArrivalPopup(
                         arrivals = arrivals,
                         isLoading = isLoading,
                         hasError = hasError,
-                        secondsSinceUpdate = secondsSinceUpdate
+                        secondsSinceUpdate = secondsSinceUpdate,
+                        onShowRoute = onShowRoute
                     )
                 }
 

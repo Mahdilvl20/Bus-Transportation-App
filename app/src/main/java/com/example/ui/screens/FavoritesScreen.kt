@@ -200,7 +200,9 @@ fun FavoritesScreen(
                 onShowOnMap = {
                     viewModel.setAppScreen(AppScreen.MAP)
                     viewModel.selectStop(stop, fromUserAction = true)
-                }
+                },
+                // Switches to the map on its own: the drawn path has no room in the popup.
+                onShowRoute = { lineId -> viewModel.showRoute(lineId) }
             )
         }
     }
