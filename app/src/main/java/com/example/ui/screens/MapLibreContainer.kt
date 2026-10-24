@@ -113,9 +113,12 @@ private const val ROUTE_SOURCE = "bus-line-source"
 /** The one layer inside the bus_line tile that holds the paths. */
 private const val BUS_LINE_LAYER = "bus_line"
 private const val LAYER_ROUTE_CASING = "route-casing"
-private const val LAYER_ROUTE_WAVE = "route-wave"
-private const val LAYER_ROUTE_FORWARD = "route-forward"
-private const val LAYER_ROUTE_ARROWS = "route-arrows"
+private const val LAYER_ROUTE_OUTBOUND = "route-outbound"
+private const val LAYER_ROUTE_RETURN = "route-return"
+private const val LAYER_ROUTE_WAVE_OUTBOUND = "route-wave-outbound"
+private const val LAYER_ROUTE_WAVE_RETURN = "route-wave-return"
+private const val LAYER_ROUTE_ARROWS_OUTBOUND = "route-arrows-outbound"
+private const val LAYER_ROUTE_ARROWS_RETURN = "route-arrows-return"
 
 /**
  * Bus-line geometry as vector tiles from the city's own cache. The gridset is web
@@ -318,10 +321,16 @@ fun MapLibreContainer(
             style.removeLayer(LAYER_CLUSTER_COUNT)
             style.removeLayer(LAYER_CLUSTER_CIRCLE)
             style.removeSource(SOURCE_ID)
-            style.removeLayer(LAYER_ROUTE_ARROWS)
-            style.removeLayer(LAYER_ROUTE_FORWARD)
-            style.removeLayer(LAYER_ROUTE_WAVE)
+            style.removeLayer(LAYER_ROUTE_ARROWS_RETURN)
+            style.removeLayer(LAYER_ROUTE_ARROWS_OUTBOUND)
+            style.removeLayer(LAYER_ROUTE_WAVE_RETURN)
+            style.removeLayer(LAYER_ROUTE_WAVE_OUTBOUND)
+            style.removeLayer(LAYER_ROUTE_RETURN)
+            style.removeLayer(LAYER_ROUTE_OUTBOUND)
             style.removeLayer(LAYER_ROUTE_CASING)
+            style.removeLayer("route-arrows")
+            style.removeLayer("route-forward")
+            style.removeLayer("route-wave")
             style.removeSource(ROUTE_SOURCE)
         } catch (_: Exception) {}
 
@@ -339,66 +348,100 @@ fun MapLibreContainer(
         }
 
         val routeCasing = LineLayer(LAYER_ROUTE_CASING, ROUTE_SOURCE).apply {
-            // The tile holds several layers; without naming this one the filter would
-            // be applied to every layer in the tile and nothing would ever match.
             setSourceLayer(BUS_LINE_LAYER)
             setFilter(noRouteFilter())
             setProperties(
-                lineColor(if (isDarkTheme) Color.WHITE else Color.BLACK),
-                lineWidth(13f),
-                lineOpacity(0.30f),
+                lineColor(if (isDarkTheme) Color.argb(140, 0, 0, 0) else Color.argb(180, 255, 255, 255)),
+                lineWidth(9f),
                 lineCap(Property.LINE_CAP_ROUND),
                 lineJoin(Property.LINE_JOIN_ROUND)
             )
         }
         style.addLayer(routeCasing)
 
-        // The wave: a pattern image that MapLibre repeats along the line. The image
-        // holds one crest, bright green at its head and grey behind it, so the
-        // route looks like a sea moving forward the way the bus runs.
-        val routeWave = LineLayer(LAYER_ROUTE_WAVE, ROUTE_SOURCE).apply {
+        // Outbound base road line (رفت): solid Royal Blue
+        val routeOutbound = LineLayer(LAYER_ROUTE_OUTBOUND, ROUTE_SOURCE).apply {
             setSourceLayer(BUS_LINE_LAYER)
             setFilter(noRouteFilter())
             setProperties(
-                linePattern(RouteOverlaySource.PATTERN_WAVE),
-                lineWidth(9f),
-                lineCap(Property.LINE_CAP_BUTT),
-                lineJoin(Property.LINE_JOIN_ROUND)
-            )
-        }
-        style.addLayer(routeWave)
-
-        // The road itself, drawn over the wave so the wave reads as light moving
-        // along it rather than replacing it.
-        val routeForward = LineLayer(LAYER_ROUTE_FORWARD, ROUTE_SOURCE).apply {
-            setSourceLayer(BUS_LINE_LAYER)
-            setFilter(noRouteFilter())
-            setProperties(
-                lineColor(Color.parseColor("#2563EB")),
-                lineWidth(5f),
-                lineOpacity(0.55f),
+                lineColor(RouteOverlaySource.COLOR_OUTBOUND_LINE),
+                lineWidth(5.5f),
+                lineOpacity(1f),
                 lineCap(Property.LINE_CAP_ROUND),
                 lineJoin(Property.LINE_JOIN_ROUND)
             )
         }
-        style.addLayer(routeForward)
+        style.addLayer(routeOutbound)
 
-        // The chevrons. Placed on the line itself, so the map walks them along the
-        // path and turns each one to face the way the bus runs. They are left to
-        // the map's own placement, so they never pile up on top of each other.
-        val routeArrows = SymbolLayer(LAYER_ROUTE_ARROWS, ROUTE_SOURCE).apply {
+        // Return base road line (برگشت): solid Warm Amber
+        val routeReturn = LineLayer(LAYER_ROUTE_RETURN, ROUTE_SOURCE).apply {
+            setSourceLayer(BUS_LINE_LAYER)
+            setFilter(noRouteFilter())
+            setProperties(
+                lineColor(RouteOverlaySource.COLOR_RETURN_LINE),
+                lineWidth(5.5f),
+                lineOpacity(1f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        }
+        style.addLayer(routeReturn)
+
+        // Outbound animated wave: glowing emerald pulse on transparent background
+        val routeWaveOutbound = LineLayer(LAYER_ROUTE_WAVE_OUTBOUND, ROUTE_SOURCE).apply {
+            setSourceLayer(BUS_LINE_LAYER)
+            setFilter(noRouteFilter())
+            setProperties(
+                linePattern(RouteOverlaySource.PATTERN_WAVE_OUTBOUND),
+                lineWidth(5.5f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        }
+        style.addLayer(routeWaveOutbound)
+
+        // Return animated wave: glowing golden pulse on transparent background
+        val routeWaveReturn = LineLayer(LAYER_ROUTE_WAVE_RETURN, ROUTE_SOURCE).apply {
+            setSourceLayer(BUS_LINE_LAYER)
+            setFilter(noRouteFilter())
+            setProperties(
+                linePattern(RouteOverlaySource.PATTERN_WAVE_RETURN),
+                lineWidth(5.5f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        }
+        style.addLayer(routeWaveReturn)
+
+        // Outbound direction chevrons
+        val routeArrowsOutbound = SymbolLayer(LAYER_ROUTE_ARROWS_OUTBOUND, ROUTE_SOURCE).apply {
             setSourceLayer(BUS_LINE_LAYER)
             setFilter(noRouteFilter())
             setProperties(
                 iconImage(RouteOverlaySource.ICON_ARROW),
                 symbolPlacement(Property.SYMBOL_PLACEMENT_LINE),
                 iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
-                symbolSpacing(140f),
+                symbolSpacing(150f),
                 iconSize(1f),
-                iconColor(Color.parseColor("#FFFFFF"))
+                iconColor(Color.WHITE)
             )
         }
-        style.addLayer(routeArrows)
+        style.addLayer(routeArrowsOutbound)
+
+        // Return direction chevrons
+        val routeArrowsReturn = SymbolLayer(LAYER_ROUTE_ARROWS_RETURN, ROUTE_SOURCE).apply {
+            setSourceLayer(BUS_LINE_LAYER)
+            setFilter(noRouteFilter())
+            setProperties(
+                iconImage(RouteOverlaySource.ICON_ARROW),
+                symbolPlacement(Property.SYMBOL_PLACEMENT_LINE),
+                iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+                symbolSpacing(150f),
+                iconSize(1f),
+                iconColor(Color.WHITE)
+            )
+        }
+        style.addLayer(routeArrowsReturn)
 
         // 1. GeoJSON Source with clustering
         val options = GeoJsonOptions()
@@ -587,38 +630,51 @@ fun MapLibreContainer(
         val map = mapInstance ?: return@LaunchedEffect
         val style = map.getStyle() ?: return@LaunchedEffect
         val casing = style.getLayerAs<LineLayer>(LAYER_ROUTE_CASING) ?: return@LaunchedEffect
-        val wave = style.getLayerAs<LineLayer>(LAYER_ROUTE_WAVE) ?: return@LaunchedEffect
-        val forwardLayer = style.getLayerAs<LineLayer>(LAYER_ROUTE_FORWARD) ?: return@LaunchedEffect
-        val arrows = style.getLayerAs<SymbolLayer>(LAYER_ROUTE_ARROWS) ?: return@LaunchedEffect
+        val outboundLayer = style.getLayerAs<LineLayer>(LAYER_ROUTE_OUTBOUND) ?: return@LaunchedEffect
+        val returnLayer = style.getLayerAs<LineLayer>(LAYER_ROUTE_RETURN) ?: return@LaunchedEffect
+        val waveOutbound = style.getLayerAs<LineLayer>(LAYER_ROUTE_WAVE_OUTBOUND) ?: return@LaunchedEffect
+        val waveReturn = style.getLayerAs<LineLayer>(LAYER_ROUTE_WAVE_RETURN) ?: return@LaunchedEffect
+        val arrowsOutbound = style.getLayerAs<SymbolLayer>(LAYER_ROUTE_ARROWS_OUTBOUND) ?: return@LaunchedEffect
+        val arrowsReturn = style.getLayerAs<SymbolLayer>(LAYER_ROUTE_ARROWS_RETURN) ?: return@LaunchedEffect
 
         val noMatch = noRouteFilter()
         if (route == null) {
             casing.setFilter(noMatch)
-            wave.setFilter(noMatch)
-            forwardLayer.setFilter(noMatch)
-            arrows.setFilter(noMatch)
+            outboundLayer.setFilter(noMatch)
+            returnLayer.setFilter(noMatch)
+            waveOutbound.setFilter(noMatch)
+            waveReturn.setFilter(noMatch)
+            arrowsOutbound.setFilter(noMatch)
+            arrowsReturn.setFilter(noMatch)
             return@LaunchedEffect
         }
 
         fun gidFilter(gid: Long) = eq(get("gid"), literal(gid))
+        val outboundGid = route.outboundGid
         val returnGid = route.returnGid
 
-        val routeFilter = if (returnGid != null) {
-            any(gidFilter(route.forwardGid), gidFilter(returnGid))
+        val casingFilter = if (returnGid != null) {
+            any(gidFilter(outboundGid), gidFilter(returnGid))
         } else {
-            gidFilter(route.forwardGid)
+            gidFilter(outboundGid)
         }
-        casing.setFilter(routeFilter)
-        wave.setFilter(routeFilter)
-        forwardLayer.setFilter(routeFilter)
-        // Only the forward direction gets the chevrons: the return way runs the
-        // other side, and its own arrows would fight with these.
-        arrows.setFilter(gidFilter(route.forwardGid))
+        casing.setFilter(casingFilter)
+        outboundLayer.setFilter(gidFilter(outboundGid))
+        waveOutbound.setFilter(gidFilter(outboundGid))
+        arrowsOutbound.setFilter(gidFilter(outboundGid))
 
-        // The same colour as the indicator bar on the row it was opened from.
-        val routeColor = PersianUtils.getLineColor(route.lineId).toArgb()
-        forwardLayer.setProperties(lineColor(routeColor))
-        RouteOverlaySource.install(style, context, Color.WHITE, 0f)
+        if (returnGid != null) {
+            returnLayer.setFilter(gidFilter(returnGid))
+            waveReturn.setFilter(gidFilter(returnGid))
+            arrowsReturn.setFilter(gidFilter(returnGid))
+        } else {
+            returnLayer.setFilter(noMatch)
+            waveReturn.setFilter(noMatch)
+            arrowsReturn.setFilter(noMatch)
+        }
+
+        RouteOverlaySource.installIcons(style, context)
+        RouteOverlaySource.updateWaves(style, 0f)
 
         map.moveCamera(
             CameraUpdateFactory.newLatLngZoom(LatLng(CITY_LAT, CITY_LNG), ROUTE_OVERVIEW_ZOOM)
@@ -637,7 +693,8 @@ fun MapLibreContainer(
             var points = 0
             map.queryRenderedFeatures(
                 RectF(0f, 0f, width.toFloat(), height.toFloat()),
-                LAYER_ROUTE_FORWARD
+                LAYER_ROUTE_OUTBOUND,
+                LAYER_ROUTE_RETURN
             ).forEach { feature ->
                 (feature.geometry() as? LineString)?.coordinates()?.forEach { coord ->
                     builder.include(LatLng(coord.latitude(), coord.longitude()))
@@ -679,9 +736,7 @@ fun MapLibreContainer(
         }
     }
 
-    // The wave: the crest pattern slides along the line, so the route reads as a
-    // sea running forward the way the bus goes. The image is replaced on every
-    // frame, which is why it is only cheap enough at this size.
+    // Dynamic wave animation for outbound and return
     LaunchedEffect(route?.token, styleReady) {
         val map = mapInstance ?: return@LaunchedEffect
         if (route == null) {
@@ -689,20 +744,20 @@ fun MapLibreContainer(
             return@LaunchedEffect
         }
         val style = map.getStyle() ?: return@LaunchedEffect
-        if (style.getLayerAs<LineLayer>(LAYER_ROUTE_WAVE) == null) return@LaunchedEffect
+        if (style.getLayerAs<LineLayer>(LAYER_ROUTE_WAVE_OUTBOUND) == null) return@LaunchedEffect
 
         waveAnimator?.cancel()
         waveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2200
+            duration = 2400
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.RESTART
             addUpdateListener { anim ->
                 val phase = anim.animatedFraction
                 mapInstance?.getStyle { currentStyle ->
-                    if (currentStyle.getLayerAs<LineLayer>(LAYER_ROUTE_WAVE) == null) {
+                    if (currentStyle.getLayerAs<LineLayer>(LAYER_ROUTE_WAVE_OUTBOUND) == null) {
                         return@getStyle
                     }
-                    RouteOverlaySource.install(currentStyle, context, Color.WHITE, phase)
+                    RouteOverlaySource.updateWaves(currentStyle, phase)
                 }
             }
         }

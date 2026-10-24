@@ -80,6 +80,19 @@ class BusRepository(
     fun getAllStops(): List<Stop> = stopsList
 
     /**
+     * Outbound (رفت - "r") and return (برگشت - "b") gids of a bus line.
+     */
+    suspend fun getLineDirections(lineNumber: String): Pair<Long?, Long?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pair = loadLineDirections().optJSONObject(lineNumber) ?: return@runCatching Pair(null, null)
+            Pair(
+                pair.optLong("r").takeIf { it > 0L },
+                pair.optLong("b").takeIf { it > 0L }
+            )
+        }.getOrDefault(Pair(null, null))
+    }
+
+    /**
      * Both direction gids of a bus line, or null when the number is unknown.
      *
      * The two directions are separate features in the bus_line tile layer with
@@ -88,16 +101,8 @@ class BusRepository(
      * answers a single-element list rather than nothing at all, so it still draws.
      */
     suspend fun getLineGids(lineNumber: String): List<Long> = withContext(Dispatchers.IO) {
-        lineDirectionsCache.getOrPut(lineNumber) {
-            runCatching {
-                val pair = loadLineDirections().optJSONObject(lineNumber)
-                    ?: return@runCatching emptyList()
-                listOfNotNull(
-                    pair.optLong("r").takeIf { it > 0L },
-                    pair.optLong("b").takeIf { it > 0L }
-                )
-            }.getOrDefault(emptyList())
-        }
+        val (r, b) = getLineDirections(lineNumber)
+        listOfNotNull(r, b)
     }
 
     /**

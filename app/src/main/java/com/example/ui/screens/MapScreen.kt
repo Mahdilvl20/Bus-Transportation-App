@@ -44,12 +44,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.route.RouteOverlaySource
 import com.example.ui.viewmodel.AppScreen
 import com.example.ui.viewmodel.BusViewModel
 import com.example.ui.viewmodel.SheetPosition
@@ -193,6 +195,32 @@ fun MapScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 1
                         )
+                        if (route.returnGid != null) {
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(Color(RouteOverlaySource.COLOR_OUTBOUND_LINE), CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = stringResource(id = R.string.route_outbound),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(Color(RouteOverlaySource.COLOR_RETURN_LINE), CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = stringResource(id = R.string.route_return),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
                         IconButton(onClick = { viewModel.closeRoute() }) {
                             Icon(
                                 imageVector = Icons.Default.Close,

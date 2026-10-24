@@ -61,13 +61,12 @@ data class FavoriteTile(val stop: Stop, val label: String)
 /**
  * A line to draw on the map, opened by tapping a row's route button.
  *
- * The two directions are separate features in the bus_line tile layer, so both gids
- * are kept: رفت is drawn solid and برگشت dashed, which is the only way to tell them
- * apart where they run parallel. `lineId` is carried for the colour, so the drawn
- * path matches the indicator bar on the row it came from.
+ * The two directions are separate features in the bus_line tile layer:
+ * - outboundGid: رفت (drawn in Royal Blue with emerald wave and forward arrows)
+ * - returnGid: برگشت (drawn in Warm Amber with golden wave and return arrows)
  */
 data class RouteOverlay(
-    val forwardGid: Long,
+    val outboundGid: Long,
     val returnGid: Long?,
     val lineNumber: String?,
     val lineId: Int,
@@ -350,11 +349,15 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val number = repository.getLineNumberForGid(lineId.toLong())
-            val gids = if (number != null) repository.getLineGids(number) else emptyList()
+            val directions = if (number != null) repository.getLineDirections(number) else null
+            val rGid = directions?.first
+            val bGid = directions?.second
+            val outbound = rGid ?: (if (bGid != null) bGid else lineId.toLong())
+            val returnVal = if (rGid != null && bGid != null && rGid != bGid) bGid else null
             _uiState.value = _uiState.value.copy(
                 route = RouteOverlay(
-                    forwardGid = gids.firstOrNull() ?: lineId.toLong(),
-                    returnGid = gids.getOrNull(1),
+                    outboundGid = outbound,
+                    returnGid = returnVal,
                     lineNumber = number,
                     lineId = lineId,
                     // Bumped so tapping the same line again re-fits the camera.

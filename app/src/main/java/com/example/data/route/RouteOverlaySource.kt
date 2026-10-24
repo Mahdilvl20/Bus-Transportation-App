@@ -2,84 +2,116 @@ package com.example.data.route
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.LinearGradient
-import android.graphics.Paint
-import android.graphics.Shader
 import org.maplibre.android.maps.Style
 
 /**
- * The two images the route is drawn with.
+ * Visual styling and animated wave patterns for transit route overlays.
  *
- * The chevron is the arrow that shows which way the bus runs: it is placed on the
- * line itself, so the map walks it along the path and turns it to face the
- * direction of travel. Its shape is the one from the Lottie file in the assets.
+ * Chevrons:
+ *   Arrows placed along the line, oriented to the direction of travel.
+ *   Drawn from the bundled Lottie asset.
  *
- * The wave is the sea that travels along the route. It is a pattern image — a
- * strip that MapLibre repeats along the line — and the crests are drawn in it as
- * a gradient from bright green to grey. Moving the pattern along the line is
- * what makes the wave run forward the way the bus does.
+ * Waves:
+ *   Two distinct travelling wave patterns:
+ *   - Outbound (رفت): glowing emerald-green pulse on the solid blue route.
+ *   - Return (برگشت): glowing golden-amber pulse on the solid orange route.
+ *
+ * The background of the wave pattern is 100% transparent, and the wave intensity
+ * follows a continuous cyclic cosine bell, ensuring the underlying road stays
+ * completely solid, continuous ("یدست"), without any chopped segment seams.
  */
 object RouteOverlaySource {
 
     const val ICON_ARROW = "route-arrow"
-    const val PATTERN_WAVE = "route-wave-pattern"
+    const val PATTERN_WAVE_OUTBOUND = "route-wave-outbound"
+    const val PATTERN_WAVE_RETURN = "route-wave-return"
 
-    /** The bright head of the wave, and the grey it fades to. */
-    const val WAVE_BRIGHT = 0xFF22C55E.toInt()
-    const val WAVE_FADED = 0xFF6B7280.toInt()
+    /** Road line colors: High-contrast complementary pair (Blue for رفت, Orange for برگشت). */
+    const val COLOR_OUTBOUND_LINE = 0xFF2563EB.toInt()
+    const val COLOR_RETURN_LINE = 0xFFEA580C.toInt()
 
-    /** The icon is drawn at its natural size, so this is its size on screen. */
+    /** Wave pulse colors: Green for رفت, Golden-Amber for برگشت. */
+    const val COLOR_OUTBOUND_WAVE = 0xFF22C55E.toInt()
+    const val COLOR_RETURN_WAVE = 0xFFFBBF24.toInt()
+
+    /** Arrow icon size on screen in pixels. */
     private const val ICON_PIXELS = 24
 
-    /** The chevron, as the Lottie file drew it. */
-    fun arrowBitmap(context: Context, color: Int): Bitmap {
+    private const val PATTERN_WIDTH = 128
+    private const val PATTERN_HEIGHT = 24
+
+    // Reusable buffers to avoid memory allocations during 60fps animation
+    private val pixelBuffer = IntArray(PATTERN_WIDTH * PATTERN_HEIGHT)
+    private var outboundBitmap: Bitmap? = null
+    private var returnBitmap: Bitmap? = null
+
+    /** The chevron, as drawn from the Lottie asset. */
+    fun arrowBitmap(context: Context, color: Int = 0xFFFFFFFF.toInt()): Bitmap {
         LottieArrow.load(context)
         return LottieArrow.arrowBitmap(ICON_PIXELS, color)
     }
 
     /**
-     * The wave strip: one crest, bright at its head and grey behind it.
+     * Generates a seamless cyclic light-pulse bitmap.
      *
-     * The strip is as wide as the line it is painted on and as tall as one
-     * crest, so MapLibre lays the crests side by side along the route.
-     *
-     * @param phase where the crest starts within the strip, 0..1 — this is what
-     *   makes the wave travel
+     * The background is fully transparent (alpha 0) so the solid road beneath
+     * remains unbroken. The pulse uses a periodic bell: (0.5 * (1 + cos(2π * (x/W - phase))))^4
+     * which wraps with zero discontinuity at x=0 and x=W.
      */
-    fun wavePatternBitmap(phase: Float): Bitmap {
-        val width = 128
-        val height = 32
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
+    private fun renderWave(targetBitmap: Bitmap, phase: Float, colorRgb: Int): Bitmap {
+        val r = (colorRgb shr 16) and 0xFF
+        val g = (colorRgb shr 8) and 0xFF
+        val b = colorRgb and 0xFF
 
-        // The crest is a bright band that fades into the grey on both sides, so
-        // the repeated strips read as one long wave instead of separate dashes.
-        // Its start slides with the phase, so the band appears to travel.
-        val start = (phase * width).toInt()
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.FILL
-            shader = LinearGradient(
-                start.toFloat(), 0f, (start + width * 0.45f).toFloat(), 0f,
-                intArrayOf(WAVE_FADED, WAVE_BRIGHT, WAVE_FADED),
-                floatArrayOf(0f, 0.35f, 1f),
-                Shader.TileMode.CLAMP
-            )
+        val twoPi = (2.0 * Math.PI).toFloat()
+        val w = PATTERN_WIDTH
+        val h = PATTERN_HEIGHT
+
+        for (x in 0 until w) {
+            val angle = twoPi * (x.toFloat() / w - phase)
+            val bell = Math.pow(0.5 * (1.0 + Math.cos(angle.toDouble())), 4.0).toFloat()
+            for (y in 0 until h) {
+                val vy = Math.sin(Math.PI * y / (h - 1).toDouble()).toFloat()
+                val alpha = (255 * bell * vy).toInt().coerceIn(0, 255)
+                pixelBuffer[y * w + x] = (alpha shl 24) or (r shl 16) or (g shl 8) or b
+            }
         }
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), paint)
-        return bitmap
+        targetBitmap.setPixels(pixelBuffer, 0, w, 0, 0, w, h)
+        return targetBitmap
     }
 
     /**
-     * Puts the images into the style, replacing any earlier ones.
-     *
-     * MapLibre keeps a reference to the bitmap, so the old one has to go before
-     * the new one is added under the same name.
+     * Installs static icon assets into the style (only needed when route is opened).
      */
-    fun install(style: Style, context: Context, arrowColor: Int, phase: Float) {
-        if (style.getImage(ICON_ARROW) != null) style.removeImage(ICON_ARROW)
-        if (style.getImage(PATTERN_WAVE) != null) style.removeImage(PATTERN_WAVE)
-        style.addImage(ICON_ARROW, arrowBitmap(context, arrowColor))
-        style.addImage(PATTERN_WAVE, wavePatternBitmap(phase))
+    fun installIcons(style: Style, context: Context) {
+        if (style.getImage(ICON_ARROW) == null) {
+            style.addImage(ICON_ARROW, arrowBitmap(context))
+        }
+    }
+
+    /**
+     * Updates the dynamic wave patterns for both directions.
+     */
+    fun updateWaves(style: Style, phase: Float) {
+        val outBmp = outboundBitmap ?: Bitmap.createBitmap(
+            PATTERN_WIDTH, PATTERN_HEIGHT, Bitmap.Config.ARGB_8888
+        ).also { outboundBitmap = it }
+
+        val retBmp = returnBitmap ?: Bitmap.createBitmap(
+            PATTERN_WIDTH, PATTERN_HEIGHT, Bitmap.Config.ARGB_8888
+        ).also { returnBitmap = it }
+
+        renderWave(outBmp, phase, COLOR_OUTBOUND_WAVE)
+        renderWave(retBmp, (phase + 0.35f) % 1f, COLOR_RETURN_WAVE)
+
+        if (style.getImage(PATTERN_WAVE_OUTBOUND) != null) {
+            style.removeImage(PATTERN_WAVE_OUTBOUND)
+        }
+        style.addImage(PATTERN_WAVE_OUTBOUND, outBmp)
+
+        if (style.getImage(PATTERN_WAVE_RETURN) != null) {
+            style.removeImage(PATTERN_WAVE_RETURN)
+        }
+        style.addImage(PATTERN_WAVE_RETURN, retBmp)
     }
 }

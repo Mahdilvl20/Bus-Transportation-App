@@ -51,4 +51,6 @@
     <string name="show_route">نمایش مسیر</string>
     <string name="close_route">بستن مسیر</string>
     <string name="route_of_line">مسیر خط %1$s</string>
+    <string name="route_outbound">رفت</string>
+    <string name="route_return">برگشت</string>
 </resources>
