@@ -102,6 +102,7 @@ import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.TileSet
 import org.maplibre.android.style.sources.VectorSource
 import org.maplibre.geojson.LineString
+import org.maplibre.geojson.MultiLineString
 
 private const val SOURCE_ID = "bus-stops-source"
 private const val LAYER_CLUSTER_CIRCLE = "cluster-circle"
@@ -208,6 +209,7 @@ fun MapLibreContainer(
     onStopClicked: (Long) -> Unit,
     onCameraCenterChanged: (Double, Double) -> Unit,
     onCenterStopChanged: (Long?) -> Unit,
+    onRoutePolylinesLoaded: (List<List<Pair<Double, Double>>>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -682,6 +684,7 @@ fun MapLibreContainer(
 
         // The overview tiles take a moment to land; poll rather than guess a delay.
         var fitted: LatLngBounds? = null
+        val collectedPolylines = mutableListOf<List<Pair<Double, Double>>>()
         var attempts = 0
         while (attempts < ROUTE_FIT_ATTEMPTS && fitted == null) {
             delay(ROUTE_FIT_INTERVAL_MS)
@@ -691,17 +694,38 @@ fun MapLibreContainer(
             if (width <= 0 || height <= 0) continue
             val builder = LatLngBounds.Builder()
             var points = 0
+            collectedPolylines.clear()
             map.queryRenderedFeatures(
                 RectF(0f, 0f, width.toFloat(), height.toFloat()),
                 LAYER_ROUTE_OUTBOUND,
                 LAYER_ROUTE_RETURN
             ).forEach { feature ->
-                (feature.geometry() as? LineString)?.coordinates()?.forEach { coord ->
-                    builder.include(LatLng(coord.latitude(), coord.longitude()))
-                    points++
+                when (val geom = feature.geometry()) {
+                    is LineString -> {
+                        val pts = geom.coordinates().map { coord ->
+                            builder.include(LatLng(coord.latitude(), coord.longitude()))
+                            points++
+                            coord.latitude() to coord.longitude()
+                        }
+                        if (pts.isNotEmpty()) collectedPolylines.add(pts)
+                    }
+                    is MultiLineString -> {
+                        geom.coordinates().forEach { part ->
+                            val pts = part.map { coord ->
+                                builder.include(LatLng(coord.latitude(), coord.longitude()))
+                                points++
+                                coord.latitude() to coord.longitude()
+                            }
+                            if (pts.isNotEmpty()) collectedPolylines.add(pts)
+                        }
+                    }
                 }
             }
             if (points > 1) fitted = builder.build()
+        }
+
+        if (collectedPolylines.isNotEmpty()) {
+            onRoutePolylinesLoaded(collectedPolylines)
         }
 
         val bounds = fitted ?: return@LaunchedEffect
@@ -764,15 +788,12 @@ fun MapLibreContainer(
         waveAnimator?.start()
     }
 
-    // Update GeoJSON source when selection or nearest change
-    LaunchedEffect(geoJsonData) {
+    // Update GeoJSON source when selection, nearest, or route stop filter changes
+    LaunchedEffect(geoJsonData, styleReady) {
+        if (!styleReady) return@LaunchedEffect
         mapInstance?.getStyle { style ->
             val source = style.getSourceAs<GeoJsonSource>(SOURCE_ID)
-            if (source != null) {
-                source.setGeoJson(geoJsonData)
-            } else {
-                setupLayersOnStyle(style, geoJsonData)
-            }
+            source?.setGeoJson(geoJsonData)
         }
     }
 

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Info
@@ -32,29 +34,28 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
 import com.example.R
 import com.example.data.route.RouteOverlaySource
 import com.example.ui.viewmodel.AppScreen
 import com.example.ui.viewmodel.BusViewModel
-import com.example.ui.viewmodel.SheetPosition
 import com.example.util.PersianUtils
 
 @Composable
@@ -63,8 +64,8 @@ fun MapScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
 
-    // Location permission launcher
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
@@ -77,11 +78,13 @@ fun MapScreen(
         }
     }
 
-    // Back button handling: EXPANDED -> COLLAPSED -> HIDDEN -> exit app
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Alert still vibrates & shows in-app banner even if denied */ }
+
     BackHandler(enabled = true) {
         val handled = viewModel.handleBackPressed()
         if (!handled) {
-            // Nothing left to collapse: back from the map goes to the home grid.
             viewModel.setAppScreen(AppScreen.FAVORITES)
         }
     }
@@ -109,17 +112,24 @@ fun MapScreen(
             onCameraCenterChanged = { lat, lng ->
                 viewModel.updateCameraCenter(lat, lng)
             },
-            onCenterStopChanged = { id -> viewModel.onCenterStopChanged(id) }
+            onCenterStopChanged = { id -> viewModel.onCenterStopChanged(id) },
+            onRoutePolylinesLoaded = { polylines -> viewModel.updateRouteStopsFromPolylines(polylines) }
         )
 
-        // 2. Top Floating Controls: Search Bar, Notice, Location Rationale
+        // 2. Top Floating Controls: Offline Banner, Notice, Search Bar, Route Chip, Location Rationale
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .align(Alignment.TopCenter)
         ) {
-            // Notice banner (if active)
+            OfflineModeBanner(
+                isOffline = uiState.isOffline,
+                isChecking = uiState.isCheckingInternet,
+                onRetry = { viewModel.retryConnection() },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+            )
+
             if (uiState.notice?.isActive == true && !uiState.notice?.notice.isNullOrBlank()) {
                 Card(
                     shape = RoundedCornerShape(12.dp),
@@ -150,7 +160,6 @@ fun MapScreen(
                 }
             }
 
-            // Floating Search Pill
             FloatingSearchBar(
                 query = uiState.searchQuery,
                 onQueryChange = { viewModel.onSearchQueryChanged(it) },
@@ -159,11 +168,44 @@ fun MapScreen(
                 onStopSelected = { stop ->
                     viewModel.selectStop(stop, fromUserAction = true)
                 },
-                onClearSearch = { viewModel.closeSearch() }
+                onClearSearch = { viewModel.closeSearch() },
+                lineResults = uiState.lineSearchResults,
+                onLineSelected = { line ->
+                    viewModel.showRouteForLine(line)
+                },
+                stationCodeProvider = { stop -> viewModel.getDisplayStationCode(stop) }
             )
 
-            // The chip for the line that is currently drawn on the map. It sits
-            // right under the search bar, where the eye already is.
+            // Prominent Back-to-Home pill below the search bar
+            Surface(
+                onClick = { viewModel.setAppScreen(AppScreen.FAVORITES) },
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 4.dp,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 2.dp)
+                    .testTag("map_back_home_button")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        contentDescription = "بازگشت به صفحه اصلی",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "صفحه اصلی",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
             uiState.route?.let { route ->
                 Surface(
                     shape = RoundedCornerShape(50),
@@ -233,7 +275,6 @@ fun MapScreen(
                 }
             }
 
-            // Non-blocking Location Rationale Card (shown after first network call if permission missing)
             AnimatedVisibility(
                 visible = uiState.showLocationRationale,
                 enter = fadeIn() + slideInVertically(),
@@ -259,7 +300,6 @@ fun MapScreen(
                 .align(Alignment.CenterEnd)
                 .padding(end = 16.dp)
         ) {
-            // Theme toggle
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surface,
@@ -282,7 +322,6 @@ fun MapScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // My location button
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surface,
@@ -293,8 +332,6 @@ fun MapScreen(
                 IconButton(
                     onClick = {
                         if (uiState.hasLocationPermission) {
-                            // Resolves the location, refreshes the nearby list and
-                            // emits a one-shot camera move once it has the fix.
                             viewModel.refreshLocationAndNearby()
                         } else {
                             locationPermissionLauncher.launch(
@@ -317,11 +354,12 @@ fun MapScreen(
             }
         }
 
-        // 4. Three-Anchor Bottom Sheet (22%, 55%, 90%)
+        // 4. Three-Anchor Bottom Sheet
+        val currentSelected = uiState.selectedStop
         BusBottomSheet(
             sheetPosition = uiState.sheetPosition,
             onPositionChange = { newPos -> viewModel.setSheetPosition(newPos) },
-            selectedStop = uiState.selectedStop,
+            selectedStop = currentSelected,
             stopDetail = uiState.selectedStopDetail,
             arrivals = uiState.arrivals,
             isArrivalsLoading = uiState.isArrivalsLoading,
@@ -330,13 +368,24 @@ fun MapScreen(
             nearbyStops = uiState.nearbyStops,
             centerStop = uiState.centerStop,
             centerStopDistance = uiState.centerStopDistance,
-            selectedStopIsFavorite = uiState.selectedStop?.let { viewModel.isFavorite(it) } ?: false,
+            selectedStopIsFavorite = currentSelected?.let { viewModel.isFavorite(it) } ?: false,
             onSelectStop = { stop -> viewModel.selectStop(stop, fromUserAction = true) },
             onToggleFavorite = { stop -> viewModel.toggleFavorite(stop) },
-            onShowRoute = { lineId -> viewModel.showRoute(lineId) }
+            onShowRoute = { lineId -> viewModel.showRoute(lineId) },
+            isOffline = uiState.isOffline,
+            isAlertArmed = currentSelected?.let { stop ->
+                { arrival -> viewModel.isAlertArmed(stop.id, arrival) }
+            },
+            onToggleAlert = currentSelected?.let { stop ->
+                { arrival ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    viewModel.toggleArrivalAlert(stop, arrival)
+                }
+            }
         )
-
-        // While a line is drawn, its chip lives at the top of the screen, under
-        // the search bar — see the column above.
     }
 }

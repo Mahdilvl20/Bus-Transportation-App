@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,8 +22,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -45,11 +44,6 @@ import com.example.util.PersianUtils
 
 /**
  * Arrivals for one favorite, opened from the home grid.
- *
- * This is the only thing on the home screen that may poll, and only for [stop] —
- * one request at a time, one every [com.example.ui.viewmodel.POLL_INTERVAL_SECONDS]
- * seconds, exactly like the stop panel on the map. The list itself is the shared
- * [ArrivalsList]; nothing about a row is re-implemented here.
  */
 @Composable
 fun ArrivalPopup(
@@ -63,6 +57,9 @@ fun ArrivalPopup(
     onClose: () -> Unit,
     onShowOnMap: () -> Unit,
     onShowRoute: (Int) -> Unit,
+    isOffline: Boolean = false,
+    isAlertArmed: ((ArrivalItem) -> Boolean)? = null,
+    onToggleAlert: ((ArrivalItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Dialog(
@@ -110,8 +107,6 @@ fun ArrivalPopup(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f))
                 Spacer(modifier = Modifier.size(8.dp))
 
-                // Capped so a long list scrolls inside the dialog instead of
-                // growing it off-screen; short lists stay content-sized.
                 Column(
                     modifier = Modifier
                         .heightIn(max = 470.dp)
@@ -122,13 +117,15 @@ fun ArrivalPopup(
                         isLoading = isLoading,
                         hasError = hasError,
                         secondsSinceUpdate = secondsSinceUpdate,
-                        onShowRoute = onShowRoute
+                        onShowRoute = onShowRoute,
+                        isOffline = isOffline,
+                        isAlertArmed = isAlertArmed,
+                        onToggleAlert = onToggleAlert
                     )
                 }
 
                 Spacer(modifier = Modifier.size(12.dp))
 
-                // Hand the same stop back to the map, focused, for the full panel.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End
@@ -166,10 +163,6 @@ fun ArrivalPopup(
     }
 }
 
-/**
- * Official bundled name, plus the display code once it has been fetched. The code is
- * a technical id, so it gets its own LTR run — the same isolation the stop panel uses.
- */
 @Composable
 private fun StopSubtitle(stop: Stop, detail: CachedStopDetail?) {
     val code = detail?.stationCode

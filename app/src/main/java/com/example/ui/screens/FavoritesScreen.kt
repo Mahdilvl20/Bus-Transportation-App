@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import android.os.Build
-
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -33,7 +32,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -66,13 +64,6 @@ import com.example.ui.viewmodel.BusViewModel
 import com.example.ui.viewmodel.FavoriteTile
 import com.example.util.PersianUtils
 
-/**
- * Landing screen: the stops the user saved, by the names they gave them.
- *
- * Deliberately network-silent — the API has no batch arrivals call, so live times
- * would mean one request per tile. Tapping a tile opens [ArrivalPopup], which is
- * the only thing here allowed to poll, and only for that one stop.
- */
 @Composable
 fun FavoritesScreen(
     viewModel: BusViewModel,
@@ -81,7 +72,6 @@ fun FavoritesScreen(
     val uiState by viewModel.uiState.collectAsState()
     var renameTarget by remember { mutableStateOf<FavoriteTile?>(null) }
 
-    // Back closes the popup; with nothing open the system leaves the app.
     BackHandler(enabled = uiState.popupStop != null) { viewModel.closeArrivalPopup() }
 
     Box(
@@ -90,8 +80,6 @@ fun FavoritesScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("favorites_screen_root")
     ) {
-        // RenderEffect blur needs API 31; below it the scrim alone still reads as
-        // "behind", and asking for it there would be a crash waiting to happen.
         val blurred =
             uiState.popupStop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         val content = Modifier
@@ -106,6 +94,13 @@ fun FavoritesScreen(
         ) {
             FavoritesHeader(tileCount = uiState.favoriteTiles.size)
 
+            OfflineModeBanner(
+                isOffline = uiState.isOffline,
+                isChecking = uiState.isCheckingInternet,
+                onRetry = { viewModel.retryConnection() },
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+
             uiState.updateAvailable?.let {
                 UpdateBanner(
                     onDownload = viewModel::openUpdate,
@@ -113,8 +108,6 @@ fun FavoritesScreen(
                 )
             }
 
-            // The bundled list loads a frame or two in; showing "nothing saved yet"
-            // before it arrives would be a lie the user sees on every cold start.
             if (uiState.favoriteTiles.isEmpty() && uiState.stops.isNotEmpty()) {
                 EmptyFavorites(modifier = Modifier.weight(1f))
             } else {
@@ -153,6 +146,7 @@ fun FavoritesScreen(
                 contentPadding = PaddingValues(vertical = 16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(bottom = 8.dp)
                     .testTag("open_map_button")
             ) {
                 Icon(
@@ -187,7 +181,6 @@ fun FavoritesScreen(
         uiState.popupStop?.let { stop ->
             ArrivalPopup(
                 stop = stop,
-                // The user's own name for it; the official one is the subtitle.
                 label = uiState.favoriteTiles
                     .firstOrNull { it.stop.id == stop.id }
                     ?.label ?: stop.name,
@@ -201,8 +194,10 @@ fun FavoritesScreen(
                     viewModel.setAppScreen(AppScreen.MAP)
                     viewModel.selectStop(stop, fromUserAction = true)
                 },
-                // Switches to the map on its own: the drawn path has no room in the popup.
-                onShowRoute = { lineId -> viewModel.showRoute(lineId) }
+                onShowRoute = { lineId -> viewModel.showRoute(lineId) },
+                isOffline = uiState.isOffline,
+                isAlertArmed = { arrival -> viewModel.isAlertArmed(stop.id, arrival) },
+                onToggleAlert = { arrival -> viewModel.toggleArrivalAlert(stop, arrival) }
             )
         }
     }
@@ -282,7 +277,6 @@ private fun FavoriteTileCard(
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
 
-            // Trailing corner in RTL, so it never sits under the centred label.
             IconButton(
                 onClick = onRename,
                 modifier = Modifier
@@ -349,16 +343,8 @@ private fun EmptyFavorites(modifier: Modifier = Modifier) {
     }
 }
 
-/**
- * Single-field rename. Validation runs here as well as in the store so the message
- * appears inline instead of the save button silently doing nothing.
- */
-/**
- * One line of chrome for "a newer release exists". Dismissing it is remembered for
- * that version only, so it comes back exactly once per release and never again.
- */
 @Composable
-private fun UpdateBanner(
+internal fun UpdateBanner(
     onDownload: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
@@ -421,7 +407,7 @@ private fun UpdateBanner(
 }
 
 @Composable
-private fun RenameStopDialog(
+internal fun RenameStopDialog(
     currentLabel: String,
     onConfirm: (String) -> Boolean,
     onDelete: () -> Unit,
@@ -451,8 +437,6 @@ private fun RenameStopDialog(
                         color = MaterialTheme.colorScheme.onSurface
                     )
 
-                    // Removal sits opposite the title instead of crowding the action row:
-                    // a lone icon, red, out of the way of "save".
                     IconButton(
                         onClick = onDelete,
                         modifier = Modifier
@@ -488,12 +472,8 @@ private fun RenameStopDialog(
                         .testTag("rename_field")
                 )
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(20.dp))
 
-                Spacer(modifier = Modifier.height(4.dp))
-
-                // Cancel / confirm at the far end (left in RTL, the platform convention),
-                // diagonally away from delete so no two neighbouring taps do opposite jobs.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -512,7 +492,6 @@ private fun RenameStopDialog(
                             errorRes = when {
                                 clean.isEmpty() -> R.string.rename_blank
                                 clean.length > FavoritesStore.MAX_LABEL_LENGTH -> R.string.rename_too_long
-                                // The store can still refuse (unknown id); report it as blank.
                                 else -> if (onConfirm(clean)) 0 else R.string.rename_blank
                             }
                         },

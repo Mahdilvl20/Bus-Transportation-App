@@ -8,8 +8,8 @@
     <string name="grant_location_permission">فعال‌سازی مکان‌یابی</string>
     <string name="dismiss">بستن</string>
     <string name="nearby_stops">نزدیک‌ترین ایستگاه‌ها</string>
-    <string name="search_placeholder">جست‌وجوی ایستگاه</string>
-    <string name="no_search_results">ایستگاهی با این مشخصات یافت نشد</string>
+    <string name="search_placeholder">جست‌وجوی ایستگاه، کد یا شماره خط</string>
+    <string name="no_search_results">ایستگاه یا خطی با این مشخصات یافت نشد</string>
     <string name="bus_station">ایستگاه اتوبوس</string>
     <string name="station_code_prefix">کد ایستگاه: </string>
     <string name="no_arrivals">فعلاً سرویسی از این ایستگاه نداریم</string>
@@ -42,7 +42,8 @@
     <string name="cancel">انصراف</string>
     <string name="rename_too_long">نام نباید بیشتر از ۲۴ حرف باشد</string>
     <string name="rename_blank">نام را خالی نگذار</string>
-    <string name="arriving_now">درحال ورود</string>
+    <string name="arriving_now">درحال ورود به ایستگاه</string>
+    <string name="waiting_at_origin">منتظر اعزام از مبدا</string>
     <!-- In-app update -->
     <string name="update_available">نسخه‌ی جدید منتشر شد</string>
     <string name="update_hint">اگه خواستی، برو آپدیت کن</string>
@@ -53,4 +54,14 @@
     <string name="route_of_line">مسیر خط %1$s</string>
     <string name="route_outbound">رفت</string>
     <string name="route_return">برگشت</string>
+    <!-- Offline-friendly mode, line search & smart arrival alerts -->
+    <string name="offline_banner_title">حالت آفلاین فعال است</string>
+    <string name="offline_banner_subtitle">ایستگاه‌ها و علاقه‌مندی‌ها در دسترس‌اند؛ زمان رسیدن زنده نیاز به اینترنت دارد.</string>
+    <string name="offline_arrivals_message">در حالت آفلاین دریافت زمان زنده اتوبوس امکان‌پذیر نیست.</string>
+    <string name="search_line_title">خط اتوبوس %1$s</string>
+    <string name="search_line_subtitle">نمایش مسیر حرکت روی نقشه</string>
+    <string name="alert_arm">هشدار نزدیک شدن اتوبوس</string>
+    <string name="alert_disarm">لغو هشدار نزدیک شدن</string>
+    <string name="alert_triggered_title">اتوبوس نزدیک ایستگاه شد!</string>
+    <string name="alert_triggered_body">اتوبوس «%1$s» در ایستگاه «%2$s» کمتر از ۲ دقیقه دیگر می‌رسد.</string>
 </resources>

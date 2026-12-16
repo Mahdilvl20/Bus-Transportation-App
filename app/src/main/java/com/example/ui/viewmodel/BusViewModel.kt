@@ -3,21 +3,25 @@ package com.example.ui.viewmodel
 import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.content.res.Configuration
 import android.location.Location
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.data.AppUpdate
 import com.example.data.FavoritesStore
 import com.example.data.UpdateChecker
 import com.example.data.repository.BusRepository
 import com.example.data.repository.CachedStopDetail
+import com.example.data.repository.LineSearchResult
 import com.example.model.ArrivalItem
 import com.example.model.NoticeResponse
 import com.example.model.Stop
+import com.example.util.ArrivalAlertHelper
 import com.example.util.LocationHelper
 import com.example.util.NetworkMonitor
+import com.example.util.PersianUtils
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,9 +39,8 @@ private const val KEY_DARK_THEME = "dark_theme"
  */
 private fun savedTheme(app: Application): Boolean {
     val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    if (prefs.contains(KEY_DARK_THEME)) return prefs.getBoolean(KEY_DARK_THEME, false)
-    val night = app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-    return night == Configuration.UI_MODE_NIGHT_YES
+    if (prefs.contains(KEY_DARK_THEME)) return prefs.getBoolean(KEY_DARK_THEME, true)
+    return true
 }
 
 /** Seconds between arrivals refreshes — also drives the countdown shown to the user. */
@@ -88,6 +91,7 @@ data class BusUiState(
     val sheetPosition: SheetPosition = SheetPosition.COLLAPSED,
     val searchQuery: String = "",
     val searchResults: List<Stop> = emptyList(),
+    val lineSearchResults: List<LineSearchResult> = emptyList(),
     val isSearchActive: Boolean = false,
     val showLocationRationale: Boolean = false,
     val hasLocationPermission: Boolean = false,
@@ -111,7 +115,12 @@ data class BusUiState(
     // A newer release exists on GitHub; null when there is nothing to offer.
     val updateAvailable: AppUpdate? = null,
     // Line drawn on the map, or null when nothing is being drawn.
-    val route: RouteOverlay? = null
+    val route: RouteOverlay? = null,
+    // When a route is active, only these stop IDs are rendered on the map.
+    val routeStopIds: Set<Long>? = null,
+    // Armed 2-minute arrival alerts ("<stopId>:<lineKey>") and latest fired banner message.
+    val armedAlertKeys: Set<String> = emptySet(),
+    val triggeredAlertMessage: String? = null
 )
 
 class BusViewModel(application: Application) : AndroidViewModel(application) {
@@ -121,6 +130,7 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
     private val locationHelper = LocationHelper(application)
     private val favoritesStore = FavoritesStore(application)
     private val updateChecker = UpdateChecker(application)
+    private val alertHelper = ArrivalAlertHelper(application)
     private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(BusUiState(isDarkTheme = savedTheme(application)))
@@ -128,77 +138,101 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pollingJob: Job? = null
     private var pollingStopId: Long? = null
+    private var searchJob: Job? = null
     private var consecutiveNetworkFailures = 0
     private var hasMadeFirstSuccessfulCall = false
+    private var hasCheckedOnlineExtras = false
     private var isAppResumed = true
 
     init {
-        // Monitor network state
+        val initiallyOnline = networkMonitor.checkInitialConnectivity()
+        _uiState.value = _uiState.value.copy(isOffline = !initiallyOnline)
+
+        // Always load bundled stops, lines, favorites, and Room cache immediately — even offline!
+        initLocalAndOnlineData(isOnline = initiallyOnline)
+
+        // Monitor live network state transitions
         viewModelScope.launch {
             networkMonitor.isOnline.collect { isOnline ->
                 if (!isOnline) {
-                    _uiState.value = _uiState.value.copy(isOffline = true)
+                    _uiState.value = _uiState.value.copy(isOffline = true, isArrivalsLoading = false)
                     stopArrivalsPolling()
                 } else if (_uiState.value.isOffline) {
-                    // Back online
-                    _uiState.value = _uiState.value.copy(isOffline = false)
+                    _uiState.value = _uiState.value.copy(isOffline = false, arrivalsError = false)
                     consecutiveNetworkFailures = 0
-                    if (_uiState.value.stops.isEmpty()) {
-                        initData()
+                    if (!hasCheckedOnlineExtras) {
+                        scheduleOnlineExtras()
                     }
+                    syncArrivalsPolling()
                 }
             }
         }
-
-        // Initial connection check
-        if (!networkMonitor.checkInitialConnectivity()) {
-            _uiState.value = _uiState.value.copy(isOffline = true)
-        } else {
-            initData()
-        }
-
-        // Start freshness counter
     }
 
     fun retryConnection() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isCheckingInternet = true)
-            delay(600)
+            delay(500)
             val isOnline = networkMonitor.checkInitialConnectivity()
             if (isOnline) {
                 consecutiveNetworkFailures = 0
-                _uiState.value = _uiState.value.copy(isOffline = false, isCheckingInternet = false)
-                initData()
+                _uiState.value = _uiState.value.copy(
+                    isOffline = false,
+                    isCheckingInternet = false,
+                    arrivalsError = false
+                )
+                if (_uiState.value.stops.isEmpty()) {
+                    initLocalAndOnlineData(isOnline = true)
+                } else {
+                    if (!hasCheckedOnlineExtras) scheduleOnlineExtras()
+                    syncArrivalsPolling()
+                }
             } else {
                 _uiState.value = _uiState.value.copy(isOffline = true, isCheckingInternet = false)
             }
         }
     }
 
-    private fun initData() {
+    private fun initLocalAndOnlineData(isOnline: Boolean) {
         viewModelScope.launch {
             val stops = repository.loadStops()
             _uiState.value = _uiState.value.copy(
                 stops = stops,
                 hasLocationPermission = locationHelper.hasLocationPermission()
             )
-            // The grid can only be built once the bundled stop list is in memory.
+            // The grid can be built immediately once the bundled stop list is in memory.
             refreshFavorites()
-            checkForUpdates()
-
-            // Try fetching initial notice
-            val notice = repository.getNotice()
-            if (notice != null) {
-                onNetworkSuccess()
-                _uiState.value = _uiState.value.copy(notice = notice)
-            }
-
-            // Update user location or fallback
             refreshLocationAndNearby()
+
+            if (isOnline) {
+                scheduleOnlineExtras()
+            }
+        }
+    }
+
+    /**
+     * Checks GitHub updates immediately (separate host) and defers the optional city
+     * Notice call until the user is idle so the very first stop tap is never delayed
+     * behind the 20-second municipal API cooldown.
+     */
+    private fun scheduleOnlineExtras() {
+        hasCheckedOnlineExtras = true
+        checkForUpdates()
+        viewModelScope.launch {
+            delay(22_000L)
+            if (!_uiState.value.isOffline && activeArrivalStop() == null) {
+                val notice = repository.getNotice()
+                if (notice != null) {
+                    onNetworkSuccess()
+                    _uiState.value = _uiState.value.copy(notice = notice)
+                }
+            }
         }
     }
 
     fun getStopById(id: Long): Stop? = repository.getStopById(id)
+
+    fun getDisplayStationCode(stop: Stop): String = repository.getDisplayStationCode(stop)
 
     // ------------------------------------------------------------- favourites
 
@@ -229,11 +263,6 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
 
     // ------------------------------------------------------------- update check
 
-    /**
-     * Asks for a newer release in the background. The checker is what makes this
-     * safe: cached for [UpdateChecker.CHECK_INTERVAL_MS], silent on every failure,
-     * and debug builds are skipped entirely, so no launch ever waits on GitHub.
-     */
     private fun checkForUpdates() {
         viewModelScope.launch {
             val update = updateChecker.check() ?: return@launch
@@ -250,10 +279,6 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = _uiState.value.copy(updateAvailable = null)
     }
 
-    /**
-     * Hands the ABI-matched URL to the browser. No DownloadManager and no
-     * REQUEST_INSTALL_PACKAGES: installing stays the user's own long-standing path.
-     */
     fun openUpdate() {
         val url = _uiState.value.updateAvailable?.apkUrl ?: return
         runCatching { getApplication<Application>().startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -266,6 +291,60 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
+    // --------------------------------------------------------- smart arrival alerts
+
+    fun alertKeyFor(stopId: Long, arrival: ArrivalItem): String {
+        val lineToken = arrival.lineId?.toString()
+            ?: arrival.tripCode?.toString()
+            ?: arrival.destination.orEmpty()
+        return "$stopId:$lineToken"
+    }
+
+    fun isAlertArmed(stopId: Long, arrival: ArrivalItem): Boolean {
+        return _uiState.value.armedAlertKeys.contains(alertKeyFor(stopId, arrival))
+    }
+
+    fun toggleArrivalAlert(stop: Stop, arrival: ArrivalItem) {
+        val key = alertKeyFor(stop.id, arrival)
+        val current = _uiState.value.armedAlertKeys
+        val updated = if (current.contains(key)) current - key else current + key
+        _uiState.value = _uiState.value.copy(armedAlertKeys = updated)
+    }
+
+    fun dismissTriggeredAlert() {
+        _uiState.value = _uiState.value.copy(triggeredAlertMessage = null)
+    }
+
+    private fun evaluateArrivalAlerts(stop: Stop, arrivals: List<ArrivalItem>) {
+        val armed = _uiState.value.armedAlertKeys
+        if (armed.isEmpty()) return
+
+        var remainingArmed = armed
+        var latestBannerMessage: String? = null
+        val app = getApplication<Application>()
+
+        for (arrival in arrivals) {
+            val key = alertKeyFor(stop.id, arrival)
+            if (!remainingArmed.contains(key)) continue
+            val minutes = PersianUtils.parseEtaMinutes(arrival.eta) ?: continue
+            if (minutes <= ArrivalAlertHelper.ALERT_THRESHOLD_MINUTES) {
+                remainingArmed = remainingArmed - key
+                val lineTitle = arrival.destination ?: arrival.tripName ?: stop.name
+                val title = app.getString(R.string.alert_triggered_title)
+                val body = app.getString(R.string.alert_triggered_body, lineTitle, stop.name)
+                alertHelper.triggerAlert(title = title, message = body, lineKey = key)
+                latestBannerMessage = body
+            }
+        }
+
+        if (remainingArmed != armed || latestBannerMessage != null) {
+            _uiState.value = _uiState.value.copy(
+                armedAlertKeys = remainingArmed,
+                triggeredAlertMessage = latestBannerMessage ?: _uiState.value.triggeredAlertMessage
+            )
+        }
+    }
+
     // ------------------------------------------------------- screen and popup
 
     fun setAppScreen(screen: AppScreen) {
@@ -275,19 +354,15 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
             appScreen = screen,
             popupStop = null,
             popupStopDetail = null,
-            // A drawn line belongs to the map session the user just left.
-            route = if (screen == AppScreen.FAVORITES) null else _uiState.value.route
+            route = if (screen == AppScreen.FAVORITES) null else _uiState.value.route,
+            routeStopIds = if (screen == AppScreen.FAVORITES) null else _uiState.value.routeStopIds
         )
-        // The map panel's list was cleared while the home screen owned the poller,
-        // so refresh it on arrival instead of leaving it blank for up to 20 seconds.
-        activeArrivalStop()?.let { fetchArrivals(it) }
         syncArrivalsPolling()
     }
 
     /**
      * The one stop allowed to poll right now: the popup on the home screen, or the
-     * open panel on the map — never both. The API has no batch call, so several
-     * live stops at once would mean several requests, which the app forbids.
+     * open panel on the map — never both.
      */
     private fun activeArrivalStop(): Stop? {
         val state = _uiState.value
@@ -302,27 +377,31 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
         val target = activeArrivalStop()
         when {
             target == null -> stopArrivalsPolling()
-            target.id != pollingStopId -> restartArrivalsPolling(target)
+            _uiState.value.isOffline -> {
+                stopArrivalsPolling()
+                _uiState.value = _uiState.value.copy(isArrivalsLoading = false)
+            }
+            target.id != pollingStopId || pollingJob?.isActive != true -> {
+                startArrivalsPollingSession(target)
+            }
         }
     }
 
     fun openArrivalPopup(stop: Stop) {
         _uiState.value = _uiState.value.copy(
             popupStop = stop,
-            popupStopDetail = null,
-            // Never show another stop's arrivals while this one loads.
+            popupStopDetail = repository.buildFallbackStopDetail(stop),
             arrivals = emptyList(),
             arrivalsError = false,
             secondsSinceUpdate = 0
         )
-        // Address and station code are fetched once and cached forever upstream.
         viewModelScope.launch {
-            val details = repository.getStopDetails(stop)
-            _uiState.value = _uiState.value.copy(popupStopDetail = details)
-            onNetworkSuccess()
+            val details = repository.getCachedOrFallbackStopDetail(stop)
+            if (_uiState.value.popupStop?.id == stop.id) {
+                _uiState.value = _uiState.value.copy(popupStopDetail = details)
+            }
         }
-        fetchArrivals(stop)
-        restartArrivalsPolling(stop)
+        syncArrivalsPolling()
     }
 
     fun closeArrivalPopup() {
@@ -336,14 +415,10 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Draws the path of [lineId] on the map. Both directions come from the bundled
      * line table, so this costs no request; an unknown line still draws its own gid
-     * rather than doing nothing. Opened from the home popup it also switches to the
-     * map, because the route has nowhere to be shown inside the popup.
+     * rather than doing nothing.
      */
     fun showRoute(lineId: Int) {
         if (_uiState.value.appScreen != AppScreen.MAP) setAppScreen(AppScreen.MAP)
-        // An expanded sheet covers the map, so a path drawn behind it would be unseen.
-        // Collapsing leaves the top of the screen to the route; the list comes back
-        // with the next stop the user opens.
         if (_uiState.value.sheetPosition == SheetPosition.EXPANDED) {
             setSheetPosition(SheetPosition.COLLAPSED)
         }
@@ -352,31 +427,59 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
             val directions = if (number != null) repository.getLineDirections(number) else null
             val rGid = directions?.first
             val bGid = directions?.second
-            val outbound = rGid ?: (if (bGid != null) bGid else lineId.toLong())
+            val outbound = rGid ?: (bGid ?: lineId.toLong())
             val returnVal = if (rGid != null && bGid != null && rGid != bGid) bGid else null
             _uiState.value = _uiState.value.copy(
                 route = RouteOverlay(
                     outboundGid = outbound,
                     returnGid = returnVal,
-                    lineNumber = number,
+                    lineNumber = number?.trimStart('0')?.ifEmpty { "0" },
                     lineId = lineId,
-                    // Bumped so tapping the same line again re-fits the camera.
                     token = (_uiState.value.route?.token ?: 0) + 1
-                )
+                ),
+                routeStopIds = null
             )
+        }
+    }
+
+    fun showRouteForLine(line: LineSearchResult) {
+        closeSearch()
+        if (_uiState.value.appScreen != AppScreen.MAP) setAppScreen(AppScreen.MAP)
+        if (_uiState.value.sheetPosition == SheetPosition.EXPANDED) {
+            setSheetPosition(SheetPosition.COLLAPSED)
+        }
+        _uiState.value = _uiState.value.copy(
+            route = RouteOverlay(
+                outboundGid = line.outboundGid,
+                returnGid = line.returnGid,
+                lineNumber = line.displayNumber,
+                lineId = line.primaryLineId,
+                token = (_uiState.value.route?.token ?: 0) + 1
+            ),
+            routeStopIds = null
+        )
+    }
+
+    fun updateRouteStopsFromPolylines(polylines: List<List<Pair<Double, Double>>>) {
+        if (_uiState.value.route == null) return
+        val matched = repository.filterStopsNearPolylines(polylines)
+        if (matched.isNotEmpty()) {
+            _uiState.value = _uiState.value.copy(routeStopIds = matched)
         }
     }
 
     fun closeRoute() {
         if (_uiState.value.route == null) return
-        _uiState.value = _uiState.value.copy(route = null)
+        _uiState.value = _uiState.value.copy(route = null, routeStopIds = null)
     }
 
     private fun onNetworkSuccess() {
         consecutiveNetworkFailures = 0
+        if (_uiState.value.isOffline) {
+            _uiState.value = _uiState.value.copy(isOffline = false)
+        }
         if (!hasMadeFirstSuccessfulCall) {
             hasMadeFirstSuccessfulCall = true
-            // If location permission not yet granted, show rationale card
             if (!locationHelper.hasLocationPermission()) {
                 _uiState.value = _uiState.value.copy(showLocationRationale = true)
             }
@@ -385,8 +488,8 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun onNetworkFailure() {
         consecutiveNetworkFailures++
-        if (consecutiveNetworkFailures >= 2) {
-            _uiState.value = _uiState.value.copy(isOffline = true)
+        if (consecutiveNetworkFailures >= 2 && !networkMonitor.checkInitialConnectivity()) {
+            _uiState.value = _uiState.value.copy(isOffline = true, isArrivalsLoading = false)
             stopArrivalsPolling()
         }
     }
@@ -405,17 +508,11 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateCameraCenter(lat: Double, lng: Double) {
         _uiState.value = _uiState.value.copy(cameraCenter = lat to lng)
-        // If no GPS permission, nearby stops are sorted based on camera center
         if (!_uiState.value.hasLocationPermission || _uiState.value.userLocation == null) {
             updateNearbyStops(lat, lng)
         }
     }
 
-    /**
-     * Which stop sits under the fixed centre pin after the camera settles. Reported as
-     * an id so the map never has to know about Stop instances, and kept out of the
-     * selection path on purpose — the hint card is only a preview.
-     */
     fun onCenterStopChanged(id: Long?) {
         val stop = id?.let { getStopById(it) }
         _uiState.value = _uiState.value.copy(
@@ -433,14 +530,10 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
                 if (loc != null) {
                     _uiState.value = _uiState.value.copy(userLocation = loc)
                     updateNearbyStops(loc.latitude, loc.longitude)
-                    // Emit only now: the location is resolved, and this is what
-                    // actually moves the camera (the old call read state too early
-                    // and updated a field no camera code ever read).
                     emitFocus(loc.latitude, loc.longitude)
                     return@launch
                 }
             }
-            // Fallback to camera center
             val (lat, lng) = _uiState.value.cameraCenter
             updateNearbyStops(lat, lng)
         }
@@ -465,41 +558,56 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
     fun selectStop(stop: Stop, fromUserAction: Boolean = true) {
         _uiState.value = _uiState.value.copy(
             selectedStop = stop,
+            selectedStopDetail = repository.buildFallbackStopDetail(stop),
+            arrivals = emptyList(),
             sheetPosition = if (fromUserAction) SheetPosition.EXPANDED else _uiState.value.sheetPosition,
             isSearchActive = false,
             searchQuery = "",
             searchResults = emptyList(),
+            lineSearchResults = emptyList(),
             arrivalsError = false,
             secondsSinceUpdate = 0
         )
 
-        // Load cached/online stop details (address, station code, panorama)
+        // Load cached/Room stop details immediately (zero network calls)
         viewModelScope.launch {
-            val details = repository.getStopDetails(stop)
-            _uiState.value = _uiState.value.copy(selectedStopDetail = details)
-            onNetworkSuccess()
+            val details = repository.getCachedOrFallbackStopDetail(stop)
+            if (_uiState.value.selectedStop?.id == stop.id) {
+                _uiState.value = _uiState.value.copy(selectedStopDetail = details)
+            }
         }
 
-        // Fetch arrivals immediately and start polling
-        fetchArrivals(stop)
-        restartArrivalsPolling(stop)
+        syncArrivalsPolling()
     }
 
     fun onSearchQueryChanged(query: String) {
         _uiState.value = _uiState.value.copy(searchQuery = query)
+        searchJob?.cancel()
         if (query.isBlank()) {
-            _uiState.value = _uiState.value.copy(searchResults = emptyList(), isSearchActive = false)
+            _uiState.value = _uiState.value.copy(
+                searchResults = emptyList(),
+                lineSearchResults = emptyList(),
+                isSearchActive = false
+            )
         } else {
-            val results = repository.searchStops(query, limit = 20)
-            _uiState.value = _uiState.value.copy(searchResults = results, isSearchActive = true)
+            // Compute both line and stop matches atomically so line results stay at the top
+            val lineMatches = repository.searchLines(query, limit = 6)
+            val stopMatches = repository.searchStops(query, limit = 20)
+            _uiState.value = _uiState.value.copy(
+                lineSearchResults = lineMatches,
+                searchResults = stopMatches,
+                isSearchActive = true
+            )
         }
     }
 
     fun closeSearch() {
+        searchJob?.cancel()
         _uiState.value = _uiState.value.copy(
             isSearchActive = false,
             searchQuery = "",
-            searchResults = emptyList()
+            searchResults = emptyList(),
+            lineSearchResults = emptyList()
         )
     }
 
@@ -507,14 +615,12 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.value = _uiState.value.copy(sheetPosition = position)
         if (!position.isOpen) {
             stopArrivalsPolling()
-            // Collapsing means "back to browsing nearby". The stop has to go with it:
-            // while it was kept, the next drag upward re-opened the previous stop's
-            // arrivals instead of the nearby list.
             _uiState.value = _uiState.value.copy(
                 selectedStop = null,
                 selectedStopDetail = null,
                 arrivals = emptyList(),
-                arrivalsError = false
+                arrivalsError = false,
+                isArrivalsLoading = false
             )
         } else {
             syncArrivalsPolling()
@@ -536,12 +642,10 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
                     closeSearch()
                     true
                 } else {
-                    // one more level before leaving the app: fully close the sheet
                     setSheetPosition(SheetPosition.HIDDEN)
                     true
                 }
             }
-            // already fully closed — let the system handle back (exit the app)
             SheetPosition.HIDDEN -> false
         }
     }
@@ -549,7 +653,6 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleTheme() {
         val next = !_uiState.value.isDarkTheme
         _uiState.value = _uiState.value.copy(isDarkTheme = next)
-        // Survive process death: the choice is read back on the next launch.
         prefs.edit().putBoolean(KEY_DARK_THEME, next).apply()
     }
 
@@ -558,59 +661,106 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
         if (resumed) syncArrivalsPolling() else stopArrivalsPolling()
     }
 
-    private fun fetchArrivals(stop: Stop) {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isArrivalsLoading = true)
-            val result = repository.getArrivals(stop)
-            result.onSuccess { arrivals ->
-                onNetworkSuccess()
-                _uiState.value = _uiState.value.copy(
-                    arrivals = arrivals,
-                    isArrivalsLoading = false,
-                    arrivalsError = false,
-                    secondsSinceUpdate = 0
-                )
-            }.onFailure {
-                onNetworkFailure()
-                _uiState.value = _uiState.value.copy(
-                    isArrivalsLoading = false,
-                    arrivalsError = true
-                )
-            }
-        }
-    }
-
-    private fun restartArrivalsPolling(stop: Stop) {
+    /**
+     * Single unified arrivals coroutine for [stop]:
+     * - Eliminates race conditions between an initial fetch and the periodic loop
+     * - Verifies [activeArrivalStop] still matches [stop] before mutating UI state
+     * - Respects the global 20-second cooldown smoothly when switching between stops
+     */
+    private fun startArrivalsPollingSession(stop: Stop) {
         pollingJob?.cancel()
         pollingStopId = stop.id
-        // Reset here and tick inside the loop below. The old free-running freshness timer
-        // kept counting while polling was paused (collapsed sheet, app in the background),
-        // which is how the label reached 50s and 100s instead of staying inside 0-20s.
-        _uiState.value = _uiState.value.copy(secondsSinceUpdate = 0)
-        // The gate is "I am still the active target" — not "the sheet is open": the same
-        // loop now serves the map panel and the home-screen popup, one at a time.
-        pollingJob = viewModelScope.launch {
-            while (isActive && isAppResumed && activeArrivalStop()?.id == stop.id) {
-                for (second in 1..POLL_INTERVAL_SECONDS) {
-                    delay(1000)
-                    if (!isActive || !isAppResumed || activeArrivalStop()?.id != stop.id) {
-                        return@launch
-                    }
-                    _uiState.value = _uiState.value.copy(secondsSinceUpdate = second)
-                }
-                if (!isAppResumed || activeArrivalStop()?.id != stop.id) return@launch
 
-                val result = repository.getArrivals(stop)
+        if (!isAppResumed || _uiState.value.isOffline) {
+            _uiState.value = _uiState.value.copy(isArrivalsLoading = false)
+            return
+        }
+
+        pollingJob = viewModelScope.launch {
+            var isFirstPass = true
+            while (isActive && isAppResumed && !_uiState.value.isOffline && activeArrivalStop()?.id == stop.id) {
+                val freshCacheAge = if (isFirstPass) repository.freshCachedArrivalsAgeSeconds(stop.id) else null
+
+                if (freshCacheAge != null) {
+                    // Instant cache hit (< 20s old) — zero network call!
+                    val cachedResult = repository.getArrivals(stop, forceRefresh = false)
+                    if (!isActive || activeArrivalStop()?.id != stop.id) return@launch
+                    cachedResult.onSuccess { arrivals ->
+                        _uiState.value = _uiState.value.copy(
+                            arrivals = arrivals,
+                            isArrivalsLoading = false,
+                            arrivalsError = false,
+                            secondsSinceUpdate = freshCacheAge
+                        )
+                        evaluateArrivalAlerts(stop, arrivals)
+                    }
+                    isFirstPass = false
+                    val startSec = (freshCacheAge + 1).coerceAtMost(POLL_INTERVAL_SECONDS)
+                    for (sec in startSec..POLL_INTERVAL_SECONDS) {
+                        delay(1000)
+                        if (!isActive || !isAppResumed || _uiState.value.isOffline || activeArrivalStop()?.id != stop.id) {
+                            return@launch
+                        }
+                        _uiState.value = _uiState.value.copy(secondsSinceUpdate = sec)
+                    }
+                    continue
+                }
+
+                // If returning to the SAME stop inside its 20s cooldown window, tick countdown smoothly;
+                // a different stop has cooldown == 0 and fetches immediately.
+                val cooldown = repository.remainingCooldownSecondsForStop(stop.id)
+                if (cooldown > 0) {
+                    _uiState.value = _uiState.value.copy(
+                        isArrivalsLoading = _uiState.value.arrivals.isEmpty(),
+                        secondsSinceUpdate = (POLL_INTERVAL_SECONDS - cooldown).coerceIn(0, POLL_INTERVAL_SECONDS)
+                    )
+                    for (rem in cooldown downTo 1) {
+                        if (!isActive || !isAppResumed || _uiState.value.isOffline || activeArrivalStop()?.id != stop.id) {
+                            return@launch
+                        }
+                        _uiState.value = _uiState.value.copy(
+                            secondsSinceUpdate = (POLL_INTERVAL_SECONDS - rem).coerceIn(0, POLL_INTERVAL_SECONDS)
+                        )
+                        delay(1000)
+                    }
+                }
+
+                if (!isActive || !isAppResumed || _uiState.value.isOffline || activeArrivalStop()?.id != stop.id) {
+                    return@launch
+                }
+
+                _uiState.value = _uiState.value.copy(isArrivalsLoading = true)
+                val result = repository.getArrivals(stop, forceRefresh = !isFirstPass)
+                isFirstPass = false
+
+                // Guard against stale stop selection before writing UI state
+                if (!isActive || activeArrivalStop()?.id != stop.id) return@launch
+
                 result.onSuccess { arrivals ->
                     onNetworkSuccess()
                     _uiState.value = _uiState.value.copy(
                         arrivals = arrivals,
+                        isArrivalsLoading = false,
                         arrivalsError = false,
                         secondsSinceUpdate = 0
                     )
+                    evaluateArrivalAlerts(stop, arrivals)
                 }.onFailure {
                     onNetworkFailure()
-                    _uiState.value = _uiState.value.copy(arrivalsError = true)
+                    if (activeArrivalStop()?.id == stop.id) {
+                        _uiState.value = _uiState.value.copy(
+                            isArrivalsLoading = false,
+                            arrivalsError = true
+                        )
+                    }
+                }
+
+                for (second in 1..POLL_INTERVAL_SECONDS) {
+                    delay(1000)
+                    if (!isActive || !isAppResumed || _uiState.value.isOffline || activeArrivalStop()?.id != stop.id) {
+                        return@launch
+                    }
+                    _uiState.value = _uiState.value.copy(secondsSinceUpdate = second)
                 }
             }
         }
@@ -619,19 +769,21 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
     private fun stopArrivalsPolling() {
         pollingJob?.cancel()
         pollingJob = null
-        // Cleared so the next target is never mistaken for the one just stopped.
         pollingStopId = null
     }
 
     fun getGeoJsonData(): String {
+        val state = _uiState.value
         return repository.buildGeoJson(
-            selectedStopId = _uiState.value.selectedStop?.id,
-            nearestStopId = _uiState.value.nearestStop?.id
+            selectedStopId = state.selectedStop?.id,
+            nearestStopId = state.nearestStop?.id,
+            allowedStopIds = if (state.route != null) state.routeStopIds else null
         )
     }
 
     override fun onCleared() {
         super.onCleared()
         pollingJob?.cancel()
+        searchJob?.cancel()
     }
 }

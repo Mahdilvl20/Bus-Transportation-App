@@ -25,6 +25,9 @@ interface StopDetailDao {
     @Query("SELECT * FROM stop_details WHERE stopId = :stopId")
     suspend fun getStopDetail(stopId: Long): StopDetailEntity?
 
+    @Query("SELECT * FROM stop_details")
+    suspend fun getAllStopDetails(): List<StopDetailEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: StopDetailEntity)
 }

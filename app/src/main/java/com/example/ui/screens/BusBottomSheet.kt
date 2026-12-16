@@ -1,25 +1,24 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -34,7 +33,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -44,8 +42,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -63,7 +59,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,7 +69,6 @@ import com.example.model.Stop
 import com.example.ui.viewmodel.SheetPosition
 import com.example.util.PersianUtils
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 /** The handle strip opens the panel: HIDDEN -> COLLAPSED -> EXPANDED. */
 private fun nextSheetAnchor(position: SheetPosition): SheetPosition = when (position) {
@@ -100,23 +94,18 @@ fun BusBottomSheet(
     onSelectStop: (Stop) -> Unit,
     onToggleFavorite: (Stop) -> Unit,
     onShowRoute: (Int) -> Unit,
+    isOffline: Boolean = false,
+    isAlertArmed: ((ArrivalItem) -> Boolean)? = null,
+    onToggleAlert: ((ArrivalItem) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val totalHeightPx = with(density) { maxHeight.toPx() }
 
-        // Three anchor offsets from top:
-        // HIDDEN: only the handle stays on screen, and it must clear the system
-        //         navigation bar as well or it lands under the gesture pill
-        // COLLAPSED: top is at 76% of screen (height is 24%) — nearby list preview
-        // EXPANDED: top is at 10% of screen (height is 90%) — full screen, scrolls
         val navBarPx = with(density) {
             WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx()
         }
-        // 16dp padding + 4.5dp line + 16dp padding, plus a clearance so the handle is
-        // not inside the system navigation bar's touch strip (it was 30dp from the
-        // bottom and taps fell through to the gesture bar).
         val handlePx = with(density) { 36.5f.dp.toPx() }
         val clearancePx = with(density) { 16f.dp.toPx() }
         val hiddenOffsetPx = totalHeightPx - (handlePx + navBarPx + clearancePx)
@@ -135,8 +124,6 @@ fun BusBottomSheet(
         LaunchedEffect(targetOffsetPx) {
             animOffsetY.animateTo(
                 targetValue = targetOffsetPx,
-                // A plain eased slide instead of the medium-bouncy spring: the panel used
-                // to overshoot on every snap, which is uncomfortable to watch.
                 animationSpec = tween(
                     durationMillis = 320,
                     easing = FastOutSlowInEasing
@@ -151,17 +138,9 @@ fun BusBottomSheet(
             shadowElevation = 16.dp,
             modifier = Modifier
                 .fillMaxWidth()
-                // Bottom-anchored with height = the visible band, not the whole screen.
-                // The old graphicsLayer translationY kept the sheet full-height and merely
-                // slid it down, so at COLLAPSED the LazyColumn measured a viewport reaching
-                // to 178% of the screen: every item fit without scrolling and the lower rows
-                // simply landed below the display. Height must track the anchor instead.
                 .align(Alignment.BottomCenter)
                 .height(((totalHeightPx - animOffsetY.value) / density.density).dp)
                 .pointerInput(totalHeightPx) {
-                    // This Compose version passes no velocity to onDragEnd, so measure it
-                    // here: smoothed dragAmount per second. A finger resting for a moment
-                    // must not count as a flick, so it decays if the last move was recent.
                     var velocity = 0f
                     var lastNanos = 0L
 
@@ -173,15 +152,10 @@ fun BusBottomSheet(
                                 SheetPosition.COLLAPSED to collapsedOffsetPx,
                                 SheetPosition.EXPANDED to expandedOffsetPx,
                             )
-                            // A flick carries the sheet to the next anchor even when it
-                            // travelled less than half the gap — otherwise a swipe up from
-                            // COLLAPSED (68% of the screen away from EXPANDED) always
-                            // snapped straight back and the sheet never fully opened.
                             val settled = System.nanoTime() - lastNanos > 150_000_000L
                             val speed = if (settled) 0f else velocity
                             val next = if (kotlin.math.abs(speed) > 800f) {
                                 if (speed > 0f) {
-                                    // finger moving down -> larger offset (towards HIDDEN)
                                     anchors.filter { it.second > currentY + 1f }
                                         .minByOrNull { it.second }
                                 } else {
@@ -221,15 +195,9 @@ fun BusBottomSheet(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    // Inset the CONTENT, not the sheet: padding on the Surface itself
-                    // shrank the background too, leaving the map visible as a black strip
-                    // below the panel.
                     .windowInsetsPadding(WindowInsets.navigationBars)
                     .padding(horizontal = 16.dp)
             ) {
-                // Drag Handle. The whole strip is tappable: a bare line this close to
-                // the system navigation bar looked pressable but did nothing, so taps
-                // landed on the gesture bar instead.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -247,127 +215,120 @@ fun BusBottomSheet(
                     )
                 }
 
-                // Fully closed shows the handle only: the extra clearance needed to keep
-                // that handle out of the system navigation bar's touch strip would
-                // otherwise leave the top of the title text peeking out above the bar.
                 if (sheetPosition != SheetPosition.HIDDEN) {
-                // Aim hint: whatever sits under the fixed centre pin. Only while browsing —
-                // once a stop is open it would simply repeat itself. This is what makes
-                // picking a stop possible when several sit on top of each other.
-                if (centerStop != null && selectedStop == null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onSelectStop(centerStop) }
-                            .padding(top = 4.dp, bottom = 6.dp)
-                            .testTag("centre_stop_hint"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.LocationOn,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = centerStop.name,
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.SemiBold
+                    if (centerStop != null && selectedStop == null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectStop(centerStop) }
+                                .padding(top = 4.dp, bottom = 6.dp)
+                                .testTag("centre_stop_hint"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.LocationOn,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
                                 )
-                            )
-                            centerStopDistance?.let { meters ->
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = PersianUtils.formatDistance(meters),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = centerStop.name,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 )
+                                centerStopDistance?.let { meters ->
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = PersianUtils.formatDistance(meters),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                        Icon(
-                            imageVector = Icons.Default.KeyboardArrowDown,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+
+                    if (selectedStop == null || sheetPosition == SheetPosition.COLLAPSED) {
+                        Text(
+                            text = stringResource(id = R.string.nearby_stops),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .padding(bottom = 8.dp)
+                                .testTag("nearby_stops_title")
                         )
-                    }
-                }
 
-                // If no stop selected or collapsed: Show "Nearby Stops" list
-                if (selectedStop == null || sheetPosition == SheetPosition.COLLAPSED) {
-                    Text(
-                        text = stringResource(id = R.string.nearby_stops),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .padding(bottom = 8.dp)
-                            .testTag("nearby_stops_title")
-                    )
-
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    ) {
-                        items(nearbyStops, key = { it.first.id }) { (stop, dist) ->
-                            NearbyStopRow(
-                                stop = stop,
-                                distanceMeters = dist,
-                                onClick = { onSelectStop(stop) }
-                            )
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f),
-                                thickness = 0.5.dp
-                            )
-                        }
-                    }
-                } else {
-                    // STICKY HEADER for selected stop
-                    StopDetailHeader(
-                        stop = selectedStop,
-                        detail = stopDetail,
-                        isExpanded = sheetPosition == SheetPosition.EXPANDED,
-                        isFavorite = selectedStopIsFavorite,
-                        onToggleFavorite = onToggleFavorite
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // ARRIVAL CONTENT
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    ) {
-                        item {
-                            ArrivalsList(
-                                arrivals = arrivals,
-                                isLoading = isArrivalsLoading,
-                                hasError = arrivalsError,
-                                secondsSinceUpdate = secondsSinceUpdate,
-                                onShowRoute = onShowRoute
-                            )
-                        }
-
-                        // Additional detail visible in EXPANDED state
-                        if (sheetPosition == SheetPosition.EXPANDED) {
-                            item {
-                                Spacer(modifier = Modifier.height(16.dp))
-                                ExpandedStopDetails(
-                                    stop = selectedStop,
-                                    detail = stopDetail
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            items(nearbyStops, key = { it.first.id }) { (stop, dist) ->
+                                NearbyStopRow(
+                                    stop = stop,
+                                    distanceMeters = dist,
+                                    onClick = { onSelectStop(stop) }
                                 )
-                                Spacer(modifier = Modifier.height(24.dp))
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.15f),
+                                    thickness = 0.5.dp
+                                )
+                            }
+                        }
+                    } else {
+                        StopDetailHeader(
+                            stop = selectedStop,
+                            detail = stopDetail,
+                            isExpanded = sheetPosition == SheetPosition.EXPANDED,
+                            isFavorite = selectedStopIsFavorite,
+                            onToggleFavorite = onToggleFavorite
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        ) {
+                            item {
+                                ArrivalsList(
+                                    arrivals = arrivals,
+                                    isLoading = isArrivalsLoading,
+                                    hasError = arrivalsError,
+                                    secondsSinceUpdate = secondsSinceUpdate,
+                                    onShowRoute = onShowRoute,
+                                    isOffline = isOffline,
+                                    isAlertArmed = isAlertArmed,
+                                    onToggleAlert = onToggleAlert
+                                )
+                            }
+
+                            if (sheetPosition == SheetPosition.EXPANDED) {
+                                item {
+                                    Spacer(modifier = Modifier.height(16.dp))
+                                    ExpandedStopDetails(
+                                        stop = selectedStop,
+                                        detail = stopDetail
+                                    )
+                                    Spacer(modifier = Modifier.height(24.dp))
+                                }
                             }
                         }
                     }
                 }
-                } // end HIDDEN guard
             }
         }
     }
@@ -401,7 +362,6 @@ fun StopDetailHeader(
                     .testTag("selected_stop_name")
             )
 
-            // Station Code Chip
             detail?.stationCode?.let { code ->
                 Card(
                     shape = RoundedCornerShape(8.dp),
@@ -436,7 +396,6 @@ fun StopDetailHeader(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // One-line address
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
                 imageVector = Icons.Default.LocationOn,
@@ -457,7 +416,6 @@ fun StopDetailHeader(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Toggling is local only: no request is made to favorite a stop.
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = Color.Transparent,
@@ -579,7 +537,6 @@ fun NearbyStopRow(
             }
         }
 
-        // Distance rendered in Persian
         Text(
             text = PersianUtils.formatDistance(distanceMeters),
             style = MaterialTheme.typography.bodyMedium.copy(
