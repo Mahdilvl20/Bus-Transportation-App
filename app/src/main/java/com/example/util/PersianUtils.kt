@@ -169,7 +169,7 @@ object PersianUtils {
             return EtaDisplay.OutOfService(toPersianDigits(time))
         }
 
-        if (asciiEta.contains("کمتر") || asciiEta.contains("ثانیه")) {
+        if (asciiEta.contains("کمتر") || asciiEta.contains("ثانیه") || asciiEta.contains("در حال ورود") || asciiEta.contains("ورود")) {
             return EtaDisplay.Arriving
         }
 

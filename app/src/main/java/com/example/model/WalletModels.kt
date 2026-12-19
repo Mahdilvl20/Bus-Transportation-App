@@ -113,7 +113,45 @@ data class CitizenProfileData(
     @Json(name = "username") val username: String? = null,
     @Json(name = "firstName") val firstName: String? = null,
     @Json(name = "lastName") val lastName: String? = null,
-    @Json(name = "nationalCode") val nationalCode: String? = null
+    @Json(name = "nationalCode") val nationalCode: String? = null,
+    @Json(name = "gender") val gender: String? = null,
+    @Json(name = "iban") val iban: String? = null,
+    @Json(name = "birthdayDate") val birthdayDate: Long? = null,
+    @Json(name = "email") val email: String? = null,
+    @Json(name = "nationalityType") val nationalityType: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class CitizenAuthorityInfo(
+    @Json(name = "authorityState") val authorityState: String? = null,
+    @Json(name = "userType") val userType: String? = null,
+    @Json(name = "mediaCount") val mediaCount: Int? = null,
+    @Json(name = "description") val description: String? = null,
+    @Json(name = "nationalCardImageApproved") val nationalCardImageApproved: Boolean? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class CitizenAuthoritiesData(
+    @Json(name = "authorities") val authorities: CitizenAuthorityInfo? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class SsoRefreshTokenResponse(
+    @Json(name = "statusCode") val statusCode: Int? = null,
+    @Json(name = "message") val message: String? = null,
+    @Json(name = "citizenInfo") val citizenInfo: SsoCitizenInfo? = null,
+    @Json(name = "refreshToken") val refreshToken: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class MunicipalNotificationItem(
+    @Json(name = "AppNotificationId") val id: Int = 0,
+    @Json(name = "AppNotificationGroupId") val groupId: Int? = null,
+    @Json(name = "NotificationName") val title: String? = null,
+    @Json(name = "AppNotificationText") val text: String? = null,
+    @Json(name = "AppNotificationDisplayStatus") val displayStatus: Boolean? = null,
+    @Json(name = "CreDate") val createdAt: String? = null,
+    @Json(name = "AppNotificationNote") val note: String? = null
 )
 
 @JsonClass(generateAdapter = true)

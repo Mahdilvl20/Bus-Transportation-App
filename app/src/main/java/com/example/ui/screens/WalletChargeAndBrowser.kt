@@ -2,12 +2,16 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.net.http.SslError
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -37,6 +41,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -85,6 +91,7 @@ import com.example.model.PaymentGatewayItem
 import com.example.ui.theme.AppFontFamily
 import com.example.ui.theme.ObsidianPalette
 import com.example.ui.viewmodel.WalletUiState
+import com.example.util.NetworkErrorMapper
 import com.example.util.PersianUtils
 import java.text.NumberFormat
 import java.util.Locale
@@ -148,7 +155,8 @@ fun WalletChargeSheet(
     state: WalletUiState,
     palette: ObsidianPalette,
     onStartTopUp: (amountToman: Long, gatewayType: String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onReLogin: () -> Unit = {}
 ) {
     if (!state.isChargeSheetOpen) return
 
@@ -341,12 +349,42 @@ fun WalletChargeSheet(
 
             if (!state.chargeError.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = state.chargeError,
-                    color = palette.danger,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = palette.danger.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = state.chargeError,
+                            color = palette.danger,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (state.isSessionExpired) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = palette.danger,
+                                modifier = Modifier.clickable(onClick = onReLogin)
+                            ) {
+                                Text(
+                                    text = "ورود مجدد",
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -410,6 +448,15 @@ fun InAppPaymentBrowserModal(
         var pageTitle by remember { mutableStateOf("درگاه پرداخت بانکی") }
         var webViewRef by remember { mutableStateOf<WebView?>(null) }
         var handledResult by remember(startUrl) { mutableStateOf(false) }
+        var pageError by remember(startUrl) { mutableStateOf<String?>(null) }
+
+        fun mapWebError(errorCode: Int): String = when (errorCode) {
+            WebViewClient.ERROR_HOST_LOOKUP,
+            WebViewClient.ERROR_CONNECT -> "اتصال به درگاه پرداخت برقرار نشد؛ اینترنت یا فیلترشکن را بررسی کنید."
+            WebViewClient.ERROR_TIMEOUT -> "پاسخ درگاه پرداخت بیش از حد طول کشید؛ لطفاً دوباره تلاش کنید."
+            WebViewClient.ERROR_FAILED_SSL_HANDSHAKE -> "خطای امنیت ارتباط با درگاه؛ اگر فیلترشکن روشن است آن را خاموش کنید."
+            else -> "بارگذاری صفحه پرداخت با خطا مواجه شد؛ لطفاً دوباره تلاش کنید."
+        }
 
         fun checkCompletionUrl(currentUrl: String?) {
             if (handledResult || currentUrl.isNullOrBlank()) return
@@ -508,79 +555,189 @@ fun InAppPaymentBrowserModal(
                 )
             }
 
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        layoutDirection = View.LAYOUT_DIRECTION_LOCALE
-                        isVerticalScrollBarEnabled = true
-                        isHorizontalScrollBarEnabled = false
-                        overScrollMode = View.OVER_SCROLL_ALWAYS
-                        isNestedScrollingEnabled = false
-                        isFocusable = true
-                        isFocusableInTouchMode = true
-
-                        val cookies = CookieManager.getInstance()
-                        cookies.setAcceptCookie(true)
-                        cookies.setAcceptThirdPartyCookies(this, true)
-
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.javaScriptCanOpenWindowsAutomatically = true
-                        settings.useWideViewPort = true
-                        settings.loadWithOverviewMode = false
-                        settings.setSupportZoom(true)
-                        settings.builtInZoomControls = true
-                        settings.displayZoomControls = false
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                progress = newProgress
-                            }
-
-                            override fun onReceivedTitle(view: WebView?, title: String?) {
-                                if (!title.isNullOrBlank()) {
-                                    pageTitle = title
-                                }
-                            }
-                        }
-
-                        webViewClient = object : WebViewClient() {
-                            override fun shouldOverrideUrlLoading(
-                                view: WebView?,
-                                request: WebResourceRequest?
-                            ): Boolean {
-                                val target = request?.url?.toString() ?: return false
-                                checkCompletionUrl(target)
-                                if (handledResult) return true
-                                return !target.startsWith("http://") && !target.startsWith("https://")
-                            }
-
-                            override fun onPageStarted(
-                                view: WebView?,
-                                currentUrl: String?,
-                                favicon: Bitmap?
-                            ) {
-                                checkCompletionUrl(currentUrl)
-                            }
-
-                            override fun onPageFinished(view: WebView?, currentUrl: String?) {
-                                checkCompletionUrl(currentUrl)
-                            }
-                        }
-
-                        loadUrl(startUrl)
-                        webViewRef = this
-                    }
-                },
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-            )
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            layoutDirection = View.LAYOUT_DIRECTION_LOCALE
+                            isVerticalScrollBarEnabled = true
+                            isHorizontalScrollBarEnabled = false
+                            overScrollMode = View.OVER_SCROLL_ALWAYS
+                            isNestedScrollingEnabled = false
+                            isFocusable = true
+                            isFocusableInTouchMode = true
+
+                            val cookies = CookieManager.getInstance()
+                            cookies.setAcceptCookie(true)
+                            cookies.setAcceptThirdPartyCookies(this, true)
+
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.javaScriptCanOpenWindowsAutomatically = true
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = false
+                            settings.setSupportZoom(true)
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    progress = newProgress
+                                }
+
+                                override fun onReceivedTitle(view: WebView?, title: String?) {
+                                    if (!title.isNullOrBlank()) {
+                                        pageTitle = title
+                                    }
+                                }
+                            }
+
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val target = request?.url?.toString() ?: return false
+                                    checkCompletionUrl(target)
+                                    if (handledResult) return true
+                                    return !target.startsWith("http://") && !target.startsWith("https://")
+                                }
+
+                                override fun onPageStarted(
+                                    view: WebView?,
+                                    currentUrl: String?,
+                                    favicon: Bitmap?
+                                ) {
+                                    pageError = null
+                                    checkCompletionUrl(currentUrl)
+                                }
+
+                                override fun onPageFinished(view: WebView?, currentUrl: String?) {
+                                    checkCompletionUrl(currentUrl)
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame == true) {
+                                        pageError = mapWebError(error?.errorCode ?: WebViewClient.ERROR_UNKNOWN)
+                                    }
+                                }
+
+                                override fun onReceivedHttpError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    errorResponse: WebResourceResponse?
+                                ) {
+                                    if (request?.isForMainFrame == true && (errorResponse?.statusCode ?: 200) >= 400) {
+                                        pageError = NetworkErrorMapper.fromHttpStatus(
+                                            code = errorResponse!!.statusCode,
+                                            rawErrorBody = null,
+                                            fallback = "صفحه درگاه پرداخت در دسترس نیست."
+                                        ).message
+                                    }
+                                }
+
+                                override fun onReceivedSslError(
+                                    view: WebView?,
+                                    handler: SslErrorHandler?,
+                                    error: SslError?
+                                ) {
+                                    handler?.cancel()
+                                    pageError = "گواهی امنیتی درگاه پرداخت تأیید نشد؛ اگر فیلترشکن روشن است آن را خاموش کرده و دوباره تلاش کنید."
+                                }
+                            }
+
+                            loadUrl(startUrl)
+                            webViewRef = this
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                pageError?.let { errorMsg ->
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(if (palette.isDark) Color(0xFF0A0F1A) else Color.White)
+                            .padding(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = palette.danger,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Text(
+                            text = "خطا در باز کردن درگاه پرداخت",
+                            color = palette.textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = errorMsg,
+                            color = palette.textSecondary,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Button(
+                            onClick = {
+                                pageError = null
+                                progress = 15
+                                val view = webViewRef
+                                if (view != null) {
+                                    view.loadUrl(view.url ?: startUrl)
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.sapphireAccent),
+                            modifier = Modifier.fillMaxWidth(0.75f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("بارگذاری مجدد", fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = palette.glassFill,
+                            border = BorderStroke(1.dp, palette.glassBorderTop),
+                            modifier = Modifier
+                                .fillMaxWidth(0.75f)
+                                .clickable { onPaymentFinished(null) }
+                        ) {
+                            Text(
+                                text = "بستن و بازگشت",
+                                color = palette.textSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 12.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -1,13 +1,16 @@
 package com.example.data.api
 
 import com.example.BuildConfig
+import com.example.model.CitizenAuthoritiesData
 import com.example.model.CitizenMediasData
 import com.example.model.CitizenProfileData
 import com.example.model.IcaEnvelope
+import com.example.model.MunicipalNotificationItem
 import com.example.model.PaymentGatewaysData
 import com.example.model.PaymentUrlData
 import com.example.model.PaymentUrlRequest
 import com.example.model.SsoGetTokenResponse
+import com.example.model.SsoRefreshTokenResponse
 import com.example.model.SsoVerifySmsRequest
 import com.example.model.SsoVerifySmsResponse
 import com.example.model.VerifySessionData
@@ -46,6 +49,18 @@ interface IsfahanSsoApi {
     suspend fun verifyOtp(
         @Body request: SsoVerifySmsRequest
     ): SsoVerifySmsResponse
+
+    @POST("SSOWebService/SSOCheckedRefreshToken")
+    suspend fun refreshSsoToken(
+        @Header("Authorization") bearer: String,
+        @Body emptyObjectBody: RequestBody = "{}".toRequestBody("application/json".toMediaType())
+    ): Response<SsoRefreshTokenResponse>
+
+    @GET("ESD/AppNotification")
+    suspend fun getAppNotifications(
+        @Query("type") type: String = "new",
+        @Header("Authorization") bearer: String? = null
+    ): Response<List<MunicipalNotificationItem>>
 }
 
 interface CitizenWalletApi {
@@ -84,6 +99,11 @@ interface CitizenWalletApi {
     suspend fun getProfile(
         @Header("Authorization") bearer: String
     ): Response<IcaEnvelope<CitizenProfileData>>
+
+    @GET("portal/user/get-authorities-v2")
+    suspend fun getAuthorities(
+        @Header("Authorization") bearer: String
+    ): Response<IcaEnvelope<CitizenAuthoritiesData>>
 
     @GET("portal/payment/get-gateway-allowed")
     suspend fun getAllowedGateways(

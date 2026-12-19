@@ -44,15 +44,15 @@ import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -87,6 +87,7 @@ import com.example.ui.viewmodel.DashboardTab
 import com.example.ui.viewmodel.FavoriteTile
 import com.example.ui.viewmodel.WalletUiState
 import com.example.ui.viewmodel.WalletViewModel
+import com.example.util.MunicipalContentFilter
 import com.example.util.PersianUtils
 
 @Composable
@@ -146,7 +147,8 @@ fun HomeDashboardScreen(
                         onOpenLogin = { walletViewModel.openOtpSheet() },
                         onRefresh = { walletViewModel.refreshWalletData() },
                         onSelectFilter = { walletViewModel.setTxFilter(it) },
-                        onOpenAllTransactions = { walletViewModel.openAllTransactions() }
+                        onOpenAllTransactions = { walletViewModel.openAllTransactions() },
+                        onReLogin = { walletViewModel.reLoginAfterExpiry() }
                     )
                 }
             }
@@ -195,37 +197,18 @@ fun HomeDashboardScreen(
                 onShowRoute = { lineId -> busViewModel.showRoute(lineId) },
                 isOffline = busState.isOffline,
                 isAlertArmed = { arrival -> busViewModel.isAlertArmed(stop.id, arrival) },
-                onToggleAlert = { arrival -> busViewModel.toggleArrivalAlert(stop, arrival) }
+                onToggleAlert = { arrival -> busViewModel.toggleArrivalAlert(stop, arrival) },
+                errorMessage = busState.arrivalsErrorMessage,
+                onRetry = busViewModel::retryArrivals
             )
         }
 
         if (showNoticeDialog) {
-            AlertDialog(
-                onDismissRequest = { showNoticeDialog = false },
-                confirmButton = {
-                    TextButton(onClick = { showNoticeDialog = false }) { Text("بستن") }
-                },
-                title = { Text("اعلان‌ها و وضعیت سامانه") },
-                text = {
-                    val noticeMsg = busState.notice?.takeIf { it.isActive }?.notice
-                    val alertCount = busState.armedAlertKeys.size
-                    val lastTrip = walletState.latestTrip
-                    val parts = buildList {
-                        if (!noticeMsg.isNullOrBlank()) add("• پیام مدیریت ترافیک: $noticeMsg")
-                        if (alertCount > 0) {
-                            add("• ${PersianUtils.toPersianDigits(alertCount)} هشدار رسیدن اتوبوس (۲ دقیقه مانده) فعال است")
-                        }
-                        if (lastTrip != null) {
-                            add(
-                                "• آخرین تراکنش: ${
-                                    formatWalletMoney(lastTrip.transactionAmount ?: 0L, walletState.currencyUnit)
-                                } ${currencyUnitLabel(walletState.currencyUnit)}"
-                            )
-                        }
-                        if (isEmpty()) add("در حال حاضر اعلان جدیدی ثبت نشده است. وضعیت ناوگان عادی است.")
-                    }
-                    Text(parts.joinToString("\n\n"))
-                }
+            NotificationsCenterDialog(
+                busState = busState,
+                walletState = walletState,
+                palette = palette,
+                onDismiss = { showNoticeDialog = false }
             )
         }
     }
@@ -320,7 +303,11 @@ private fun StationsDashboardContent(
                     GlassHeaderIconButton(
                         icon = Icons.Rounded.Notifications,
                         contentDescription = "اعلان‌ها",
-                        showBadge = (busState.notice?.isActive == true) || busState.armedAlertKeys.isNotEmpty(),
+                        showBadge = (busState.notice?.isActive == true) ||
+                            busState.armedAlertKeys.isNotEmpty() ||
+                            walletState.municipalNotifications.any {
+                                MunicipalContentFilter.isTransitNotice(it.text.orEmpty())
+                            },
                         palette = palette,
                         onClick = onOpenNotifications
                     )
@@ -495,7 +482,9 @@ private fun StationsDashboardContent(
                 palette = palette,
                 onOpenDetails = { walletViewModel.selectTab(DashboardTab.WALLET) },
                 onQuickQr = { walletViewModel.openQrPassOrLogin() },
-                onOpenLogin = { walletViewModel.openOtpSheet() }
+                onOpenLogin = { walletViewModel.openOtpSheet() },
+                onRetryWallet = { walletViewModel.refreshWalletData() },
+                onReLogin = { walletViewModel.reLoginAfterExpiry() }
             )
         }
 
@@ -613,7 +602,9 @@ private fun HeroCitizenWalletCard(
     palette: ObsidianPalette,
     onOpenDetails: () -> Unit,
     onQuickQr: () -> Unit,
-    onOpenLogin: () -> Unit
+    onOpenLogin: () -> Unit,
+    onRetryWallet: () -> Unit = {},
+    onReLogin: () -> Unit = onOpenLogin
 ) {
     SapphireHeroSurface(palette = palette, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 14.dp)) {
@@ -622,9 +613,14 @@ private fun HeroCitizenWalletCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val hasError = walletState.isSignedIn && !walletState.walletError.isNullOrBlank()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PulseGreenDot(
-                        color = if (walletState.isSignedIn) palette.greenLive else palette.amberAccent,
+                        color = when {
+                            !walletState.isSignedIn -> palette.amberAccent
+                            hasError -> palette.danger
+                            else -> palette.greenLive
+                        },
                         size = 7.dp
                     )
                     Spacer(modifier = Modifier.width(7.dp))
@@ -760,43 +756,100 @@ private fun HeroCitizenWalletCard(
             )
             Spacer(modifier = Modifier.height(9.dp))
 
-            val latestTrip = walletState.latestTrip
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        if (walletState.isSignedIn) onOpenDetails() else onOpenLogin()
-                    },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            if (walletState.isSignedIn && !walletState.walletError.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = null,
+                            tint = palette.amberAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = walletState.walletError,
+                            color = Color(0xFFFDE68A),
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.White.copy(alpha = 0.16f),
+                        modifier = Modifier.clickable {
+                            if (walletState.isSessionExpired) onReLogin() else onRetryWallet()
+                        }
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            if (!walletState.isSessionExpired) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = if (walletState.isSessionExpired) "ورود مجدد" else "تلاش مجدد",
+                                color = Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            } else {
+                val latestTrip = walletState.latestTrip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            if (walletState.isSignedIn) onOpenDetails() else onOpenLogin()
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.ReceiptLong,
+                            contentDescription = null,
+                            tint = Color(0xFF93C5FD),
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        val footerText = when {
+                            !walletState.isSignedIn -> "بدون نیاز به کارت فیزیکی • ورود سریع با پیامک"
+                            latestTrip != null -> "آخرین سفر: کسر ${
+                                formatWalletMoney(latestTrip.transactionAmount ?: 0L, walletState.currencyUnit)
+                            } ${currencyUnitLabel(walletState.currencyUnit)}"
+                            else -> "آماده استفاده در کارت‌خوان اتوبوس و مترو"
+                        }
+                        Text(
+                            text = footerText,
+                            color = Color(0xFFCBD5E1),
+                            fontSize = 11.5.sp
+                        )
+                    }
                     Icon(
-                        imageVector = Icons.Rounded.ReceiptLong,
+                        imageVector = Icons.Rounded.ArrowBackIosNew,
                         contentDescription = null,
                         tint = Color(0xFF93C5FD),
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    val footerText = when {
-                        !walletState.isSignedIn -> "بدون نیاز به کارت فیزیکی • ورود سریع با پیامک"
-                        latestTrip != null -> "آخرین سفر: کسر ${
-                            formatWalletMoney(latestTrip.transactionAmount ?: 0L, walletState.currencyUnit)
-                        } ${currencyUnitLabel(walletState.currencyUnit)}"
-                        else -> "آماده استفاده در کارت‌خوان اتوبوس و مترو"
-                    }
-                    Text(
-                        text = footerText,
-                        color = Color(0xFFCBD5E1),
-                        fontSize = 11.5.sp
+                        modifier = Modifier.size(11.dp)
                     )
                 }
-                Icon(
-                    imageVector = Icons.Rounded.ArrowBackIosNew,
-                    contentDescription = null,
-                    tint = Color(0xFF93C5FD),
-                    modifier = Modifier.size(11.dp)
-                )
             }
         }
     }

@@ -6,7 +6,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,12 +26,14 @@ import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -67,10 +71,15 @@ fun ArrivalsList(
     isOffline: Boolean = false,
     isAlertArmed: ((ArrivalItem) -> Boolean)? = null,
     onToggleAlert: ((ArrivalItem) -> Unit)? = null,
+    errorMessage: String? = null,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
 
     Column(modifier = modifier.fillMaxWidth()) {
+        val secondsUntilRefresh = (POLL_INTERVAL_SECONDS - secondsSinceUpdate)
+            .coerceIn(0, POLL_INTERVAL_SECONDS)
+
         // Freshness status bar
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -80,10 +89,11 @@ fun ArrivalsList(
                 .padding(horizontal = 4.dp, vertical = 6.dp)
         ) {
             val statusColor = if (hasError || isOffline) ErrorRed else MaterialTheme.colorScheme.onSurfaceVariant
-            val secondsUntilRefresh = (POLL_INTERVAL_SECONDS - secondsSinceUpdate)
-                .coerceIn(0, POLL_INTERVAL_SECONDS)
             val freshnessText = when {
                 isOffline -> stringResource(id = R.string.offline_banner_title)
+                hasError && !isLoading -> "دریافت خودکار متوقف شد"
+                isLoading && secondsUntilRefresh in 1 until POLL_INTERVAL_SECONDS ->
+                    "در حال انتظار برای ارسال مجدد (${PersianUtils.toPersianDigits(secondsUntilRefresh)} ثانیه)..."
                 secondsSinceUpdate < 5 && !isLoading -> stringResource(id = R.string.updated_just_now)
                 else -> stringResource(
                     id = R.string.next_update_seconds,
@@ -129,10 +139,72 @@ fun ArrivalsList(
                         .padding(24.dp)
                 ) {
                     Text(
-                        text = stringResource(id = R.string.arrivals_loading),
+                        text = if (secondsUntilRefresh in 1 until POLL_INTERVAL_SECONDS) {
+                            "لطفاً ${PersianUtils.toPersianDigits(secondsUntilRefresh)} ثانیه تا ارسال درخواست بعدی صبر کنید..."
+                        } else {
+                            stringResource(id = R.string.arrivals_loading)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
+                }
+            } else if (hasError && !isOffline) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ErrorRed.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .testTag("arrivals_error_card")
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = ErrorRed,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = errorMessage ?: "خطا در دریافت زمان حرکت اتوبوس‌ها از سرور",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
+                        )
+                        if (onRetry != null) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable(enabled = !isLoading, onClick = onRetry)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "تلاش مجدد",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 Card(
@@ -170,6 +242,38 @@ fun ArrivalsList(
                 }
             }
         } else {
+            if (hasError && !isLoading && !isOffline) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = ErrorRed.copy(alpha = 0.1f),
+                    border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.3f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text(
+                            text = errorMessage ?: "بروزرسانی زمان‌ها ناموفق بود",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ErrorRed,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (onRetry != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "تلاش مجدد",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.clickable(enabled = !isLoading, onClick = onRetry)
+                            )
+                        }
+                    }
+                }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 arrivals.forEachIndexed { index, arrival ->
                     ArrivalRow(

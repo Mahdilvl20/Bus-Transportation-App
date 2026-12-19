@@ -60,6 +60,8 @@ fun ArrivalPopup(
     isOffline: Boolean = false,
     isAlertArmed: ((ArrivalItem) -> Boolean)? = null,
     onToggleAlert: ((ArrivalItem) -> Unit)? = null,
+    errorMessage: String? = null,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Dialog(
@@ -120,7 +122,9 @@ fun ArrivalPopup(
                         onShowRoute = onShowRoute,
                         isOffline = isOffline,
                         isAlertArmed = isAlertArmed,
-                        onToggleAlert = onToggleAlert
+                        onToggleAlert = onToggleAlert,
+                        errorMessage = errorMessage,
+                        onRetry = onRetry
                     )
                 }
 

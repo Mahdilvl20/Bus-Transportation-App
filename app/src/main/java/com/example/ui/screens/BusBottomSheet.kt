@@ -28,8 +28,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -97,6 +99,9 @@ fun BusBottomSheet(
     isOffline: Boolean = false,
     isAlertArmed: ((ArrivalItem) -> Boolean)? = null,
     onToggleAlert: ((ArrivalItem) -> Unit)? = null,
+    arrivalsErrorMessage: String? = null,
+    onRetryArrivals: (() -> Unit)? = null,
+    onClearSelectedStop: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
@@ -257,7 +262,7 @@ fun BusBottomSheet(
                         }
                     }
 
-                    if (selectedStop == null || sheetPosition == SheetPosition.COLLAPSED) {
+                    if (selectedStop == null) {
                         Text(
                             text = stringResource(id = R.string.nearby_stops),
                             style = MaterialTheme.typography.titleMedium.copy(
@@ -287,13 +292,25 @@ fun BusBottomSheet(
                                 )
                             }
                         }
+                    } else if (sheetPosition == SheetPosition.COLLAPSED) {
+                        CollapsedStopPeek(
+                            stop = selectedStop,
+                            detail = stopDetail,
+                            arrivals = arrivals,
+                            isLoading = isArrivalsLoading,
+                            hasError = arrivalsError,
+                            errorMessage = arrivalsErrorMessage,
+                            onExpand = { onPositionChange(SheetPosition.EXPANDED) },
+                            onClearStop = onClearSelectedStop
+                        )
                     } else {
                         StopDetailHeader(
                             stop = selectedStop,
                             detail = stopDetail,
                             isExpanded = sheetPosition == SheetPosition.EXPANDED,
                             isFavorite = selectedStopIsFavorite,
-                            onToggleFavorite = onToggleFavorite
+                            onToggleFavorite = onToggleFavorite,
+                            onClearStop = onClearSelectedStop
                         )
 
                         Spacer(modifier = Modifier.height(10.dp))
@@ -312,7 +329,9 @@ fun BusBottomSheet(
                                     onShowRoute = onShowRoute,
                                     isOffline = isOffline,
                                     isAlertArmed = isAlertArmed,
-                                    onToggleAlert = onToggleAlert
+                                    onToggleAlert = onToggleAlert,
+                                    errorMessage = arrivalsErrorMessage,
+                                    onRetry = onRetryArrivals
                                 )
                             }
 
@@ -335,12 +354,136 @@ fun BusBottomSheet(
 }
 
 @Composable
+private fun CollapsedStopPeek(
+    stop: Stop,
+    detail: CachedStopDetail?,
+    arrivals: List<ArrivalItem>,
+    isLoading: Boolean,
+    hasError: Boolean,
+    errorMessage: String?,
+    onExpand: () -> Unit,
+    onClearStop: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onExpand)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = stop.name,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            detail?.stationCode?.let { code ->
+                Card(
+                    shape = RoundedCornerShape(8.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    )
+                ) {
+                    Text(
+                        text = "کد ${PersianUtils.toPersianDigits(code)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier
+                    .size(28.dp)
+                    .clickable(onClick = onClearStop)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "لغو انتخاب ایستگاه",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        val firstArrival = arrivals.firstOrNull()
+        val summaryText = when {
+            isLoading && arrivals.isEmpty() -> "در حال دریافت زمان اتوبوس‌ها..."
+            hasError && arrivals.isEmpty() -> errorMessage ?: "خطا در دریافت زمان اتوبوس‌ها"
+            firstArrival != null -> {
+                val lineLabel = firstArrival.tripCode?.let { "خط ${PersianUtils.toPersianDigits(it)}" } ?: ""
+                val etaText = firstArrival.eta?.trim().orEmpty()
+                val dest = firstArrival.destination?.let { " به $it" }.orEmpty()
+                "$lineLabel$dest • $etaText".trim('•', ' ')
+            }
+            else -> "برای مشاهده زمان رسیدن‌ها بالا بکشید"
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = if (hasError) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                modifier = Modifier.clickable(onClick = onExpand)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowUp,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text(
+                        text = "لیست کامل",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun StopDetailHeader(
     stop: Stop,
     detail: CachedStopDetail?,
     isExpanded: Boolean,
     isFavorite: Boolean = false,
-    onToggleFavorite: (Stop) -> Unit = {}
+    onToggleFavorite: (Stop) -> Unit = {},
+    onClearStop: (() -> Unit)? = null
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -389,6 +532,26 @@ fun StopDetailHeader(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         }
+                    }
+                }
+            }
+
+            if (onClearStop != null) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clickable(onClick = onClearStop)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "لغو انتخاب ایستگاه",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
             }

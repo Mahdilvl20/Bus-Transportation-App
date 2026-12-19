@@ -13,6 +13,9 @@ import com.example.model.ArrivalRequest
 import com.example.model.NoticeResponse
 import com.example.model.Stop
 import com.example.util.EtaDisplay
+import com.example.util.FriendlyApiException
+import com.example.util.FriendlyError
+import com.example.util.NetworkErrorMapper
 import com.example.util.PersianUtils
 import com.squareup.moshi.Types
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +61,7 @@ class BusRepository(
     companion object {
         /** Minimum gap between arrivals requests for the SAME stop. */
         const val MIN_REQUEST_INTERVAL_MS = 20_000L
+        private val CODE_PREFIX_REGEX = Regex("^(کد\\s*ایستگاه|کد|ایستگاه)\\s*[:：]?\\s*")
     }
 
     private val stopDetailDao: StopDetailDao by lazy {
@@ -65,6 +69,7 @@ class BusRepository(
     }
 
     private var stopsList: List<Stop> = emptyList()
+    private var stopsById: Map<Long, Stop> = emptyMap()
     // Pre-indexed normalized names for instant search
     private var normalizedIndex: List<Pair<Stop, String>> = emptyList()
 
@@ -112,6 +117,7 @@ class BusRepository(
             inputStream.close()
 
             stopsList = loaded
+            stopsById = loaded.associateBy { it.id }
             normalizedIndex = loaded.map { stop ->
                 stop to PersianUtils.normalizeForSearch(stop.name)
             }
@@ -231,7 +237,7 @@ class BusRepository(
             .map { it.third }
     }
 
-    fun getStopById(id: Long): Stop? = stopsList.firstOrNull { it.id == id }
+    fun getStopById(id: Long): Stop? = stopsById[id]
 
     /** Returns the cached station code if known, otherwise the deterministic 4-digit fallback. */
     fun getDisplayStationCode(stop: Stop): String {
@@ -243,7 +249,7 @@ class BusRepository(
     fun searchStops(query: String, limit: Int = 20): List<Stop> {
         val asciiTrimmed = PersianUtils.toAsciiDigits(query).trim()
         val codeQuery = asciiTrimmed
-            .replace(Regex("^(کد\\s*ایستگاه|کد|ایستگاه)\\s*[:：]?\\s*"), "")
+            .replace(CODE_PREFIX_REGEX, "")
             .trim()
         val isNumericCode = codeQuery.length >= 2 && codeQuery.all { it.isDigit() }
 
@@ -480,11 +486,15 @@ class BusRepository(
                     arrivalsCache[stop.id] = CachedArrivals(items = items, fetchedAtMs = clockMs())
                     Result.success(items)
                 } else {
-                    Result.failure(Exception(resp.message ?: "Failed to get arrivals"))
+                    val serverMsg = resp.message?.takeIf { msg ->
+                        msg.isNotBlank() && msg.any { it in '\u0600'..'\u06FF' }
+                    } ?: "دریافت زمان‌بندی اتوبوس‌ها از سرور ناموفق بود؛ دوباره تلاش کنید."
+                    Result.failure(FriendlyApiException(FriendlyError(serverMsg)))
                 }
             } catch (e: Exception) {
                 lastArrivalFetchedAtMsByStop[stop.id] = clockMs()
-                Result.failure(e)
+                val mapped = NetworkErrorMapper.map(e)
+                Result.failure(FriendlyApiException(mapped, e))
             }
         }
     }

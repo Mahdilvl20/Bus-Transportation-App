@@ -542,11 +542,15 @@ fun MapLibreContainer(
         // full re-render ~60x/s. Running it with nothing selected burns CPU for
         // nothing, so it is started only while a stop is selected.
         haloAnimator?.cancel()
+        var lastHaloMs = 0L
         haloAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 1600
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.RESTART
             addUpdateListener { anim ->
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastHaloMs < 45L) return@addUpdateListener
+                lastHaloMs = now
                 val fraction = anim.animatedFraction
                 val radius = 13.0f + (22.0f - 13.0f) * fraction
                 val opacity = 0.9f - (0.9f - 0.25f) * fraction
@@ -771,11 +775,15 @@ fun MapLibreContainer(
         if (style.getLayerAs<LineLayer>(LAYER_ROUTE_WAVE_OUTBOUND) == null) return@LaunchedEffect
 
         waveAnimator?.cancel()
+        var lastWaveMs = 0L
         waveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 2400
             repeatCount = ValueAnimator.INFINITE
             repeatMode = ValueAnimator.RESTART
             addUpdateListener { anim ->
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastWaveMs < 48L) return@addUpdateListener
+                lastWaveMs = now
                 val phase = anim.animatedFraction
                 mapInstance?.getStyle { currentStyle ->
                     if (currentStyle.getLayerAs<LineLayer>(LAYER_ROUTE_WAVE_OUTBOUND) == null) {

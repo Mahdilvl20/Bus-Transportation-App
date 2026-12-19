@@ -135,13 +135,16 @@ fun GlassSurface(
     fillColor: Color = palette.glassFill,
     content: @Composable () -> Unit
 ) {
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val borderBrush = remember(palette.glassBorderTop, palette.glassBorderBottom) {
+        Brush.verticalGradient(listOf(palette.glassBorderTop, palette.glassBorderBottom))
+    }
     Surface(
         shape = shape,
         color = fillColor,
         border = BorderStroke(
             width = 1.dp,
-            brush = Brush.verticalGradient(listOf(palette.glassBorderTop, palette.glassBorderBottom))
+            brush = borderBrush
         ),
         modifier = modifier,
         content = content

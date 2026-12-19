@@ -39,11 +39,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -81,7 +83,8 @@ import kotlin.math.floor
 fun QrPassModal(
     state: WalletUiState,
     onRefreshNow: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onReLogin: () -> Unit = {}
 ) {
     BackHandler(enabled = state.isQrModalOpen) { onClose() }
 
@@ -344,11 +347,18 @@ fun QrPassModal(
                             else -> {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    modifier = Modifier.padding(24.dp)
+                                    modifier = Modifier.padding(22.dp)
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Warning,
+                                        contentDescription = null,
+                                        tint = Color(0xFFDC2626),
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(10.dp))
                                     Text(
                                         text = state.qrError ?: "دریافت کد QR ناموفق بود",
-                                        color = Color(0xFFDC2626),
+                                        color = Color(0xFF1E293B),
                                         fontSize = 13.5.sp,
                                         fontWeight = FontWeight.Bold,
                                         textAlign = TextAlign.Center
@@ -356,9 +366,30 @@ fun QrPassModal(
                                     Spacer(modifier = Modifier.height(14.dp))
                                     Button(
                                         onClick = onRefreshNow,
+                                        shape = RoundedCornerShape(14.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2563EB))
                                     ) {
-                                        Text("تلاش مجدد")
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("تلاش مجدد", fontWeight = FontWeight.Bold)
+                                    }
+                                    if (state.isSessionExpired) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        OutlinedButton(
+                                            onClick = onReLogin,
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, Color(0xFFDC2626))
+                                        ) {
+                                            Text(
+                                                text = "ورود مجدد به حساب",
+                                                color = Color(0xFFDC2626),
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
                                     }
                                 }
                             }

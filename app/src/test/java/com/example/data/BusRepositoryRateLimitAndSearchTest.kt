@@ -191,4 +191,39 @@ class BusRepositoryRateLimitAndSearchTest {
         assertNull(PersianUtils.parseEtaMinutes("شروع سرویس از 06:00"))
         assertNull(PersianUtils.parseEtaMinutes(null))
     }
+
+    @Test
+    fun `arrivals failure records cooldown and exposes friendly server error`() = runBlocking {
+        var virtualTimeMs = 1_000L
+        val failingApi = object : TourismApi {
+            override suspend fun getAllArrivalsTime(request: ArrivalRequest): ArrivalsResponse {
+                throw retrofit2.HttpException(
+                    retrofit2.Response.error<ArrivalsResponse>(500, "err".toResponseBody())
+                )
+            }
+            override suspend fun getAddress(request: AddressRequest) = AddressResponse(isSuccess = false)
+            override suspend fun searchLocation(
+                searchText: String,
+                centerPoint: String,
+                gid: Long,
+                locationType: Int,
+                subtype: Int
+            ) = "[]".toResponseBody()
+            override suspend fun getPanoramaImages(lng: Double, lat: Double) = PanoramaResponse(success = false)
+            override suspend fun getNotice() = NoticeResponse(isActive = false)
+        }
+        val repo = BusRepository(
+            context = context,
+            api = failingApi,
+            stopDetailDaoOverride = FakeDao(),
+            clockMs = { virtualTimeMs },
+            sleeper = { waitMs -> virtualTimeMs += waitMs },
+            minRequestIntervalMs = 20_000L
+        )
+        val stop = Stop(id = 117312, name = "ایستگاه الف", lng = 51.66, lat = 32.64)
+        val res = repo.getArrivals(stop)
+        assertTrue(res.isFailure)
+        assertTrue(res.exceptionOrNull()?.message?.contains("سرور") == true)
+        assertEquals(20, repo.remainingCooldownSecondsForStop(stop.id))
+    }
 }

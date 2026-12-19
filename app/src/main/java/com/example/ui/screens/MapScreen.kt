@@ -97,7 +97,7 @@ fun MapScreen(
         // 1. MapLibre Map View Layer
         MapLibreContainer(
             isDarkTheme = uiState.isDarkTheme,
-            geoJsonData = viewModel.getGeoJsonData(),
+            geoJsonData = uiState.stopsGeoJson,
             selectedStop = uiState.selectedStop,
             focusTarget = uiState.focusTarget,
             focusToken = uiState.focusToken,
@@ -373,6 +373,9 @@ fun MapScreen(
             onToggleFavorite = { stop -> viewModel.toggleFavorite(stop) },
             onShowRoute = { lineId -> viewModel.showRoute(lineId) },
             isOffline = uiState.isOffline,
+            arrivalsErrorMessage = uiState.arrivalsErrorMessage,
+            onRetryArrivals = viewModel::retryArrivals,
+            onClearSelectedStop = viewModel::clearSelectedStop,
             isAlertArmed = currentSelected?.let { stop ->
                 { arrival -> viewModel.isAlertArmed(stop.id, arrival) }
             },

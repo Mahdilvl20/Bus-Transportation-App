@@ -20,8 +20,10 @@ import com.example.model.NoticeResponse
 import com.example.model.Stop
 import com.example.util.ArrivalAlertHelper
 import com.example.util.LocationHelper
+import com.example.util.NetworkErrorMapper
 import com.example.util.NetworkMonitor
 import com.example.util.PersianUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,6 +31,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val PREFS_NAME = "app_settings"
 private const val KEY_DARK_THEME = "dark_theme"
@@ -85,6 +89,7 @@ data class BusUiState(
     val arrivals: List<ArrivalItem> = emptyList(),
     val isArrivalsLoading: Boolean = false,
     val arrivalsError: Boolean = false,
+    val arrivalsErrorMessage: String? = null,
     val secondsSinceUpdate: Int = 0,
     val nearbyStops: List<Pair<Stop, Double>> = emptyList(),
     val nearestStop: Stop? = null,
@@ -120,7 +125,12 @@ data class BusUiState(
     val routeStopIds: Set<Long>? = null,
     // Armed 2-minute arrival alerts ("<stopId>:<lineKey>") and latest fired banner message.
     val armedAlertKeys: Set<String> = emptySet(),
-    val triggeredAlertMessage: String? = null
+    val triggeredAlertMessage: String? = null,
+    // Pre-built GeoJSON string computed off-thread only when map markers/route selection change.
+    val stopsGeoJson: String = "{\"type\":\"FeatureCollection\",\"features\":[]}",
+    // Explicit startup milestones so the starter overlay waits cleanly behind initial checks.
+    val isLocalStartupReady: Boolean = false,
+    val isOnlineStartupReady: Boolean = false
 )
 
 class BusViewModel(application: Application) : AndroidViewModel(application) {
@@ -139,6 +149,9 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
     private var pollingJob: Job? = null
     private var pollingStopId: Long? = null
     private var searchJob: Job? = null
+    private var nearbyJob: Job? = null
+    private var geoJsonJob: Job? = null
+    private var lastGeoJsonKey: String? = null
     private var consecutiveNetworkFailures = 0
     private var hasMadeFirstSuccessfulCall = false
     private var hasCheckedOnlineExtras = false
@@ -146,7 +159,10 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         val initiallyOnline = networkMonitor.checkInitialConnectivity()
-        _uiState.value = _uiState.value.copy(isOffline = !initiallyOnline)
+        _uiState.value = _uiState.value.copy(
+            isOffline = !initiallyOnline,
+            isOnlineStartupReady = !initiallyOnline
+        )
 
         // Always load bundled stops, lines, favorites, and Room cache immediately — even offline!
         initLocalAndOnlineData(isOnline = initiallyOnline)
@@ -158,7 +174,11 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.value = _uiState.value.copy(isOffline = true, isArrivalsLoading = false)
                     stopArrivalsPolling()
                 } else if (_uiState.value.isOffline) {
-                    _uiState.value = _uiState.value.copy(isOffline = false, arrivalsError = false)
+                    _uiState.value = _uiState.value.copy(
+                        isOffline = false,
+                        arrivalsError = false,
+                        arrivalsErrorMessage = null
+                    )
                     consecutiveNetworkFailures = 0
                     if (!hasCheckedOnlineExtras) {
                         scheduleOnlineExtras()
@@ -179,7 +199,8 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.value = _uiState.value.copy(
                     isOffline = false,
                     isCheckingInternet = false,
-                    arrivalsError = false
+                    arrivalsError = false,
+                    arrivalsErrorMessage = null
                 )
                 if (_uiState.value.stops.isEmpty()) {
                     initLocalAndOnlineData(isOnline = true)
@@ -200,32 +221,46 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
                 stops = stops,
                 hasLocationPermission = locationHelper.hasLocationPermission()
             )
+            scheduleStopsGeoJsonUpdate()
             // The grid can be built immediately once the bundled stop list is in memory.
             refreshFavorites()
             refreshLocationAndNearby()
 
             if (isOnline) {
                 scheduleOnlineExtras()
+            } else if (!_uiState.value.isOnlineStartupReady) {
+                _uiState.value = _uiState.value.copy(isOnlineStartupReady = true)
+            }
+            if (stops.isEmpty() && !_uiState.value.isLocalStartupReady) {
+                _uiState.value = _uiState.value.copy(isLocalStartupReady = true)
             }
         }
     }
 
     /**
-     * Checks GitHub updates immediately (separate host) and defers the optional city
-     * Notice call until the user is idle so the very first stop tap is never delayed
-     * behind the 20-second municipal API cooldown.
+     * Checks GitHub updates and municipal transit Notice right behind the animated starter so
+     * banners/badges are already ready before entering the dashboard (never blocking >3.5s).
      */
     private fun scheduleOnlineExtras() {
         hasCheckedOnlineExtras = true
-        checkForUpdates()
-        viewModelScope.launch {
-            delay(22_000L)
-            if (!_uiState.value.isOffline && activeArrivalStop() == null) {
+        val updateJob = checkForUpdates()
+        val noticeJob = viewModelScope.launch {
+            if (!_uiState.value.isOffline) {
                 val notice = repository.getNotice()
                 if (notice != null) {
                     onNetworkSuccess()
                     _uiState.value = _uiState.value.copy(notice = notice)
                 }
+            }
+        }
+        viewModelScope.launch {
+            try {
+                withTimeoutOrNull(3_500L) {
+                    updateJob.join()
+                    noticeJob.join()
+                }
+            } finally {
+                _uiState.value = _uiState.value.copy(isOnlineStartupReady = true)
             }
         }
     }
@@ -263,12 +298,10 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
 
     // ------------------------------------------------------------- update check
 
-    private fun checkForUpdates() {
-        viewModelScope.launch {
-            val update = updateChecker.check() ?: return@launch
-            if (_uiState.value.updateAvailable?.versionCode != update.versionCode) {
-                _uiState.value = _uiState.value.copy(updateAvailable = update)
-            }
+    private fun checkForUpdates(): Job = viewModelScope.launch {
+        val update = updateChecker.check() ?: return@launch
+        if (_uiState.value.updateAvailable?.versionCode != update.versionCode) {
+            _uiState.value = _uiState.value.copy(updateAvailable = update)
         }
     }
 
@@ -368,18 +401,27 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         return when (state.appScreen) {
             AppScreen.FAVORITES -> state.popupStop
-            AppScreen.MAP -> if (state.sheetPosition.isOpen) state.selectedStop else null
+            AppScreen.MAP -> if (state.selectedStop != null && (state.sheetPosition != SheetPosition.HIDDEN || state.route != null)) {
+                state.selectedStop
+            } else {
+                null
+            }
         }
     }
 
     /** Points the single poller at [activeArrivalStop()], or stops it when there is none. */
     private fun syncArrivalsPolling() {
         val target = activeArrivalStop()
+        val state = _uiState.value
         when {
             target == null -> stopArrivalsPolling()
-            _uiState.value.isOffline -> {
+            state.isOffline -> {
                 stopArrivalsPolling()
-                _uiState.value = _uiState.value.copy(isArrivalsLoading = false)
+                _uiState.value = state.copy(isArrivalsLoading = false)
+            }
+            state.arrivalsError -> {
+                // Keep auto-polling stopped after a failure until the user taps Retry or picks another stop.
+                stopArrivalsPolling()
             }
             target.id != pollingStopId || pollingJob?.isActive != true -> {
                 startArrivalsPollingSession(target)
@@ -392,7 +434,9 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
             popupStop = stop,
             popupStopDetail = repository.buildFallbackStopDetail(stop),
             arrivals = emptyList(),
+            isArrivalsLoading = false,
             arrivalsError = false,
+            arrivalsErrorMessage = null,
             secondsSinceUpdate = 0
         )
         viewModelScope.launch {
@@ -418,6 +462,16 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
      * rather than doing nothing.
      */
     fun showRoute(lineId: Int) {
+        val current = _uiState.value
+        val promotedStop = current.popupStop
+        if (promotedStop != null) {
+            _uiState.value = current.copy(
+                selectedStop = promotedStop,
+                selectedStopDetail = current.popupStopDetail ?: repository.buildFallbackStopDetail(promotedStop),
+                popupStop = null,
+                popupStopDetail = null
+            )
+        }
         if (_uiState.value.appScreen != AppScreen.MAP) setAppScreen(AppScreen.MAP)
         if (_uiState.value.sheetPosition == SheetPosition.EXPANDED) {
             setSheetPosition(SheetPosition.COLLAPSED)
@@ -462,15 +516,21 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateRouteStopsFromPolylines(polylines: List<List<Pair<Double, Double>>>) {
         if (_uiState.value.route == null) return
-        val matched = repository.filterStopsNearPolylines(polylines)
-        if (matched.isNotEmpty()) {
-            _uiState.value = _uiState.value.copy(routeStopIds = matched)
+        viewModelScope.launch {
+            val matched = withContext(Dispatchers.Default) {
+                repository.filterStopsNearPolylines(polylines)
+            }
+            if (matched.isNotEmpty() && _uiState.value.route != null) {
+                _uiState.value = _uiState.value.copy(routeStopIds = matched)
+                scheduleStopsGeoJsonUpdate()
+            }
         }
     }
 
     fun closeRoute() {
         if (_uiState.value.route == null) return
         _uiState.value = _uiState.value.copy(route = null, routeStopIds = null)
+        scheduleStopsGeoJsonUpdate()
     }
 
     private fun onNetworkSuccess() {
@@ -547,12 +607,20 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun updateNearbyStops(lat: Double, lng: Double) {
-        val nearby = repository.getNearbyStops(lat, lng, limit = 10)
-        val nearest = nearby.firstOrNull()?.first
-        _uiState.value = _uiState.value.copy(
-            nearbyStops = nearby,
-            nearestStop = nearest
-        )
+        nearbyJob?.cancel()
+        nearbyJob = viewModelScope.launch {
+            val nearby = withContext(Dispatchers.Default) {
+                repository.getNearbyStops(lat, lng, limit = 10)
+            }
+            val nearest = nearby.firstOrNull()?.first
+            if (nearest?.id != _uiState.value.nearestStop?.id || _uiState.value.nearbyStops != nearby) {
+                _uiState.value = _uiState.value.copy(
+                    nearbyStops = nearby,
+                    nearestStop = nearest
+                )
+                scheduleStopsGeoJsonUpdate()
+            }
+        }
     }
 
     fun selectStop(stop: Stop, fromUserAction: Boolean = true) {
@@ -565,9 +633,12 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
             searchQuery = "",
             searchResults = emptyList(),
             lineSearchResults = emptyList(),
+            isArrivalsLoading = false,
             arrivalsError = false,
+            arrivalsErrorMessage = null,
             secondsSinceUpdate = 0
         )
+        scheduleStopsGeoJsonUpdate()
 
         // Load cached/Room stop details immediately (zero network calls)
         viewModelScope.launch {
@@ -590,14 +661,18 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
                 isSearchActive = false
             )
         } else {
-            // Compute both line and stop matches atomically so line results stay at the top
-            val lineMatches = repository.searchLines(query, limit = 6)
-            val stopMatches = repository.searchStops(query, limit = 20)
-            _uiState.value = _uiState.value.copy(
-                lineSearchResults = lineMatches,
-                searchResults = stopMatches,
-                isSearchActive = true
-            )
+            searchJob = viewModelScope.launch {
+                val (lineMatches, stopMatches) = withContext(Dispatchers.Default) {
+                    repository.searchLines(query, limit = 6) to repository.searchStops(query, limit = 20)
+                }
+                if (_uiState.value.searchQuery == query) {
+                    _uiState.value = _uiState.value.copy(
+                        lineSearchResults = lineMatches,
+                        searchResults = stopMatches,
+                        isSearchActive = true
+                    )
+                }
+            }
         }
     }
 
@@ -613,23 +688,37 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSheetPosition(position: SheetPosition) {
         _uiState.value = _uiState.value.copy(sheetPosition = position)
-        if (!position.isOpen) {
-            stopArrivalsPolling()
-            _uiState.value = _uiState.value.copy(
-                selectedStop = null,
-                selectedStopDetail = null,
-                arrivals = emptyList(),
-                arrivalsError = false,
-                isArrivalsLoading = false
-            )
+        if (position == SheetPosition.HIDDEN && _uiState.value.route == null) {
+            clearSelectedStopState()
         } else {
             syncArrivalsPolling()
         }
     }
 
+    fun clearSelectedStop() {
+        clearSelectedStopState()
+        if (_uiState.value.sheetPosition == SheetPosition.HIDDEN) {
+            _uiState.value = _uiState.value.copy(sheetPosition = SheetPosition.COLLAPSED)
+        }
+    }
+
+    private fun clearSelectedStopState() {
+        stopArrivalsPolling()
+        _uiState.value = _uiState.value.copy(
+            selectedStop = null,
+            selectedStopDetail = null,
+            arrivals = emptyList(),
+            arrivalsError = false,
+            arrivalsErrorMessage = null,
+            isArrivalsLoading = false
+        )
+        scheduleStopsGeoJsonUpdate()
+    }
+
     /**
      * Back navigation handling inside sheet:
-     * EXPANDED -> COLLAPSED -> HIDDEN -> returns false (can exit app)
+     * EXPANDED -> COLLAPSED (keeping stop & live map buses intact)
+     * COLLAPSED -> HIDDEN (if route open) or deselects stop -> HIDDEN
      */
     fun handleBackPressed(): Boolean {
         return when (_uiState.value.sheetPosition) {
@@ -638,12 +727,23 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
                 true
             }
             SheetPosition.COLLAPSED -> {
-                if (_uiState.value.isSearchActive) {
-                    closeSearch()
-                    true
-                } else {
-                    setSheetPosition(SheetPosition.HIDDEN)
-                    true
+                when {
+                    _uiState.value.isSearchActive -> {
+                        closeSearch()
+                        true
+                    }
+                    _uiState.value.route != null -> {
+                        setSheetPosition(SheetPosition.HIDDEN)
+                        true
+                    }
+                    _uiState.value.selectedStop != null -> {
+                        clearSelectedStop()
+                        true
+                    }
+                    else -> {
+                        setSheetPosition(SheetPosition.HIDDEN)
+                        true
+                    }
                 }
             }
             SheetPosition.HIDDEN -> false
@@ -667,19 +767,57 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
      * - Verifies [activeArrivalStop] still matches [stop] before mutating UI state
      * - Respects the global 20-second cooldown smoothly when switching between stops
      */
-    private fun startArrivalsPollingSession(stop: Stop) {
+    fun retryArrivals() {
+        val stop = activeArrivalStop() ?: return
+        if (_uiState.value.isArrivalsLoading) return
+        if (!networkMonitor.checkInitialConnectivity()) {
+            _uiState.value = _uiState.value.copy(
+                isOffline = true,
+                isArrivalsLoading = false,
+                arrivalsError = true,
+                arrivalsErrorMessage = NetworkErrorMapper.offlineError().message
+            )
+            stopArrivalsPolling()
+            return
+        }
+        consecutiveNetworkFailures = 0
+        _uiState.value = _uiState.value.copy(
+            isOffline = false,
+            isArrivalsLoading = true,
+            arrivalsError = false,
+            arrivalsErrorMessage = null
+        )
+        startArrivalsPollingSession(stop, bypassCacheOnFirstPass = true)
+    }
+
+    /**
+     * Single unified arrivals coroutine for [stop]:
+     * - Eliminates race conditions between an initial fetch and the periodic loop
+     * - Verifies [activeArrivalStop] still matches [stop] before mutating UI state
+     * - Respects the per-stop 20-second cooldown smoothly
+     * - Stops auto-polling completely whenever a request fails so errors never loop every 20s
+     */
+    private fun startArrivalsPollingSession(
+        stop: Stop,
+        bypassCacheOnFirstPass: Boolean = false
+    ) {
         pollingJob?.cancel()
         pollingStopId = stop.id
 
         if (!isAppResumed || _uiState.value.isOffline) {
             _uiState.value = _uiState.value.copy(isArrivalsLoading = false)
+            pollingStopId = null
             return
         }
 
         pollingJob = viewModelScope.launch {
             var isFirstPass = true
             while (isActive && isAppResumed && !_uiState.value.isOffline && activeArrivalStop()?.id == stop.id) {
-                val freshCacheAge = if (isFirstPass) repository.freshCachedArrivalsAgeSeconds(stop.id) else null
+                val freshCacheAge = if (isFirstPass && !bypassCacheOnFirstPass) {
+                    repository.freshCachedArrivalsAgeSeconds(stop.id)
+                } else {
+                    null
+                }
 
                 if (freshCacheAge != null) {
                     // Instant cache hit (< 20s old) — zero network call!
@@ -690,6 +828,7 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
                             arrivals = arrivals,
                             isArrivalsLoading = false,
                             arrivalsError = false,
+                            arrivalsErrorMessage = null,
                             secondsSinceUpdate = freshCacheAge
                         )
                         evaluateArrivalAlerts(stop, arrivals)
@@ -706,12 +845,12 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
                     continue
                 }
 
-                // If returning to the SAME stop inside its 20s cooldown window, tick countdown smoothly;
-                // a different stop has cooldown == 0 and fetches immediately.
+                // If retrying/returning to the SAME stop inside its 20s cooldown window,
+                // wait out the remaining cooldown once before sending the request.
                 val cooldown = repository.remainingCooldownSecondsForStop(stop.id)
                 if (cooldown > 0) {
                     _uiState.value = _uiState.value.copy(
-                        isArrivalsLoading = _uiState.value.arrivals.isEmpty(),
+                        isArrivalsLoading = true,
                         secondsSinceUpdate = (POLL_INTERVAL_SECONDS - cooldown).coerceIn(0, POLL_INTERVAL_SECONDS)
                     )
                     for (rem in cooldown downTo 1) {
@@ -730,29 +869,40 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 _uiState.value = _uiState.value.copy(isArrivalsLoading = true)
-                val result = repository.getArrivals(stop, forceRefresh = !isFirstPass)
+                val result = repository.getArrivals(stop, forceRefresh = !isFirstPass || bypassCacheOnFirstPass)
                 isFirstPass = false
 
                 // Guard against stale stop selection before writing UI state
                 if (!isActive || activeArrivalStop()?.id != stop.id) return@launch
 
+                var failed = false
                 result.onSuccess { arrivals ->
                     onNetworkSuccess()
                     _uiState.value = _uiState.value.copy(
                         arrivals = arrivals,
                         isArrivalsLoading = false,
                         arrivalsError = false,
+                        arrivalsErrorMessage = null,
                         secondsSinceUpdate = 0
                     )
                     evaluateArrivalAlerts(stop, arrivals)
-                }.onFailure {
+                }.onFailure { err ->
+                    failed = true
+                    val mapped = NetworkErrorMapper.map(err, isOnline = networkMonitor.checkInitialConnectivity())
                     onNetworkFailure()
                     if (activeArrivalStop()?.id == stop.id) {
                         _uiState.value = _uiState.value.copy(
                             isArrivalsLoading = false,
-                            arrivalsError = true
+                            arrivalsError = true,
+                            arrivalsErrorMessage = mapped.message
                         )
                     }
+                }
+
+                if (failed) {
+                    // Stop auto-polling immediately on error instead of retrying every 20s in a loop.
+                    pollingStopId = null
+                    return@launch
                 }
 
                 for (second in 1..POLL_INTERVAL_SECONDS) {
@@ -772,18 +922,38 @@ class BusViewModel(application: Application) : AndroidViewModel(application) {
         pollingStopId = null
     }
 
-    fun getGeoJsonData(): String {
+    private fun scheduleStopsGeoJsonUpdate() {
         val state = _uiState.value
-        return repository.buildGeoJson(
-            selectedStopId = state.selectedStop?.id,
-            nearestStopId = state.nearestStop?.id,
-            allowedStopIds = if (state.route != null) state.routeStopIds else null
-        )
+        val selectedId = state.selectedStop?.id
+        val nearestId = state.nearestStop?.id
+        val routeIds = if (state.route != null) state.routeStopIds else null
+        val key = "${state.stops.size}|$selectedId|$nearestId|${routeIds?.size ?: -1}|${routeIds?.hashCode() ?: 0}"
+        if (key == lastGeoJsonKey && state.stopsGeoJson.length > 50) return
+        lastGeoJsonKey = key
+
+        geoJsonJob?.cancel()
+        geoJsonJob = viewModelScope.launch {
+            val json = withContext(Dispatchers.Default) {
+                repository.buildGeoJson(
+                    selectedStopId = selectedId,
+                    nearestStopId = nearestId,
+                    allowedStopIds = routeIds
+                )
+            }
+            _uiState.value = _uiState.value.copy(
+                stopsGeoJson = json,
+                isLocalStartupReady = _uiState.value.isLocalStartupReady || _uiState.value.stops.isNotEmpty()
+            )
+        }
     }
+
+    fun getGeoJsonData(): String = _uiState.value.stopsGeoJson
 
     override fun onCleared() {
         super.onCleared()
         pollingJob?.cancel()
         searchJob?.cancel()
+        nearbyJob?.cancel()
+        geoJsonJob?.cancel()
     }
 }

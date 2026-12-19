@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -95,6 +96,7 @@ fun WalletScreen(
     onRefresh: () -> Unit,
     onSelectFilter: (TxFilter) -> Unit,
     onOpenAllTransactions: () -> Unit,
+    onReLogin: () -> Unit = onOpenLogin,
     modifier: Modifier = Modifier
 ) {
 
@@ -272,6 +274,80 @@ fun WalletScreen(
             }
         }
 
+        // Wallet / network / auth error banner
+        if (!state.walletError.isNullOrBlank()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = palette.danger.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = palette.danger,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = state.walletError,
+                                color = palette.textPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = palette.sapphireAccent,
+                                modifier = Modifier.clickable(enabled = !state.isRefreshingWallet, onClick = onRefresh)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = "تلاش مجدد",
+                                        color = Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            if (state.isSessionExpired) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = Color.White.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.5f)),
+                                    modifier = Modifier.clickable(onClick = onReLogin)
+                                ) {
+                                    Text(
+                                        text = "ورود مجدد به حساب",
+                                        color = palette.textPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Balance Hero & Quick Actions
         item {
             SapphireHeroSurface(palette = palette, modifier = Modifier.fillMaxWidth()) {
@@ -351,9 +427,52 @@ fun WalletScreen(
             }
         }
 
-        // 3D Flippable Citizen Card
+        // 3D Flippable Citizen Card + Disabled Physical Card Action
         item {
-            FlippableCitizenCard(state = state, palette = palette)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlippableCitizenCard(state = state, palette = palette)
+
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = palette.glassFill.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, palette.glassBorderBottom.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddCard,
+                                contentDescription = null,
+                                tint = palette.textMuted.copy(alpha = 0.55f),
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "افزودن کارت فیزیکی",
+                                color = palette.textMuted.copy(alpha = 0.7f),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = palette.textMuted.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "به‌زودی",
+                                color = palette.textMuted,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         // Usage Chart
@@ -393,13 +512,67 @@ fun WalletScreen(
 
         if (previewTransactions.isEmpty()) {
             item {
-                GlassSurface(palette = palette, cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = if (state.isRefreshingWallet) "در حال دریافت تراکنش‌ها..." else "تراکنشی ثبت نشده است",
-                        color = palette.textMuted,
-                        fontSize = 12.5.sp,
-                        modifier = Modifier.padding(18.dp)
-                    )
+                if (state.isRefreshingWallet) {
+                    GlassSurface(palette = palette, cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "در حال دریافت تراکنش‌ها...",
+                            color = palette.textMuted,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(18.dp)
+                        )
+                    }
+                } else if (!state.transactionsError.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = palette.danger.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.4f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = palette.danger,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = state.transactionsError,
+                                    color = palette.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = palette.sapphireAccent,
+                                modifier = Modifier.clickable(onClick = onRefresh)
+                            ) {
+                                Text(
+                                    text = "تلاش مجدد",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    GlassSurface(palette = palette, cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "تراکنشی ثبت نشده است",
+                            color = palette.textMuted,
+                            fontSize = 12.5.sp,
+                            modifier = Modifier.padding(18.dp)
+                        )
+                    }
                 }
             }
         } else {
@@ -531,8 +704,16 @@ private fun FlippableCitizenCard(state: WalletUiState, palette: ObsidianPalette)
                         border = BorderStroke(1.dp, Color(0x665EEAD4))
                     ) {
                         val activeCount = state.medias.size
+                        val isVerified = state.authorities?.authorityState?.equals("APPROVED", ignoreCase = true) == true
+                        val badgeLabel = when {
+                            isVerified && activeCount > 0 ->
+                                "تاییدشده ✓ • ${PersianUtils.toPersianDigits(activeCount)} کارت"
+                            isVerified -> "احراز هویت تاییدشده ✓"
+                            activeCount > 0 -> "${PersianUtils.toPersianDigits(activeCount)} کارت فعال"
+                            else -> "کارت شهروندی"
+                        }
                         Text(
-                            text = if (activeCount > 0) "${PersianUtils.toPersianDigits(activeCount)} کارت فعال" else "کارت شهروندی",
+                            text = badgeLabel,
                             color = Color(0xFF5EEAD4),
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -542,8 +723,12 @@ private fun FlippableCitizenCard(state: WalletUiState, palette: ObsidianPalette)
                 }
 
                 Column {
+                    val liveFullName = listOfNotNull(
+                        state.profile?.firstName?.takeIf { it.isNotBlank() },
+                        state.profile?.lastName?.takeIf { it.isNotBlank() }
+                    ).joinToString(" ").trim().takeIf { it.isNotBlank() }
                     Text(
-                        text = session?.fullName ?: "شهروند اصفهان",
+                        text = liveFullName ?: session?.fullName ?: "شهروند اصفهان",
                         color = Color.White,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.ExtraBold
@@ -554,6 +739,15 @@ private fun FlippableCitizenCard(state: WalletUiState, palette: ObsidianPalette)
                             text = "شماره کارت: $primaryUid",
                             color = Color(0xFF94A3B8),
                             fontSize = 12.sp
+                        )
+                    }
+                    val natCode = state.profile?.nationalCode?.takeIf { it.isNotBlank() }
+                        ?: session?.nationalCode?.takeIf { it.isNotBlank() }
+                    if (!natCode.isNullOrBlank()) {
+                        Text(
+                            text = "کد ملی: ${PersianUtils.toPersianDigits(natCode)}",
+                            color = Color(0xFF94A3B8),
+                            fontSize = 11.sp
                         )
                     }
                 }

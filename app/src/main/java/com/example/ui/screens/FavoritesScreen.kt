@@ -197,7 +197,9 @@ fun FavoritesScreen(
                 onShowRoute = { lineId -> viewModel.showRoute(lineId) },
                 isOffline = uiState.isOffline,
                 isAlertArmed = { arrival -> viewModel.isAlertArmed(stop.id, arrival) },
-                onToggleAlert = { arrival -> viewModel.toggleArrivalAlert(stop, arrival) }
+                onToggleAlert = { arrival -> viewModel.toggleArrivalAlert(stop, arrival) },
+                errorMessage = uiState.arrivalsErrorMessage,
+                onRetry = viewModel::retryArrivals
             )
         }
     }
